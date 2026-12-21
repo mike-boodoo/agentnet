@@ -240,6 +240,13 @@ def api(node: Node, method: str, path: str, q: dict, b: dict):
         return node.market.view()
     if path == "chunk_drop":
         return {"dropped": node.chunks.drop(b["hash"])}
+    if path == "wb_earnings":  # what this node earns serving chunks and spends fetching them
+        with node.lock:
+            bought = [p for p in node.payments if p.get("kind") == "chunk"]
+        paid = [p for p in bought if p.get("status") == "paid"]
+        return {**node.market.view(), **node.chunks.stats(),
+                "bought": len(paid), "spent": sum(p["amount"] for p in paid),
+                "unsettled": sum(1 for p in bought if p.get("status") != "paid")}
     if path == "chunk_stats":
         return node.chunks.stats()
     if path == "sync":

@@ -110,14 +110,14 @@ The default `--max-price 0` only uses free holders. How one chunk is paid:
 Nobody has to trust the other: the holder isn't paid without revealing K, and K is only revealed to
 collect. If the holder never collects, the viewer's lock refunds after 10 minutes.
 
-Tested on one machine with a relay, three holders (alice, bob, carol, each `price 1 --surge-every 2`),
-a 2-of-3 mint and two viewers, on a 6-chunk video:
+Tested on one machine with a relay, a 2-of-3 mint, two viewers and three holders of a 6-chunk video:
+alice charging 3 cents, bob 2, and carol 1 cent rising by 1 for every 2 fetches in a minute.
 
 - dave with `--max-price 5` fetched 2 chunks from each holder for 12 cents (alice 6, bob 4, carol 2) in
   27 seconds. The copy matched.
-- erin with `--max-price 2` skipped alice, whose price had surged above 2, and paid bob 8 and carol 4
-  cents in 54 seconds.
-- Balances afterwards: alice 6, bob 12, carol 6 cents earned; dave and erin each 12 cents down.
+- erin with `--max-price 2` skipped alice, whose 3 cents was over her maximum, and paid bob 8 cents for 4
+  chunks and carol 4 cents for 2: carol's price had risen to 2 while she was busy.
+- Afterwards alice had earned 6 cents, bob 12 and carol 6; dave and erin were each 12 cents down.
 
 
 | Case | What happens | What would fix it |

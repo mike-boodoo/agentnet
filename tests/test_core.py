@@ -132,6 +132,18 @@ check("the price rises with chunks sold in the last minute", mk.quote() == 4)
 check("only the viewer it was offered to can redeem an offer", mk.take("p0", "someone else") is None
       and mk.take("p0", "viewer")["price"] == 2)
 
+from types import SimpleNamespace  # noqa: E402
+import threading as _th  # noqa: E402
+from agentnet import server as S  # noqa: E402
+
+mk.record_sale("p0", {"hash": "sha256:" + "0" * 64, "price": 2, "viewer": "viewer"})
+fake = SimpleNamespace(lock=_th.Lock(), market=mk, chunks=ChunkStore(tempfile.mkdtemp()), payments=[
+    {"kind": "chunk", "status": "paid", "amount": 3}, {"kind": "chunk", "status": "paid", "amount": 2},
+    {"kind": "chunk", "status": "waiting: holder did not settle", "amount": 5}, {"status": "paid", "amount": 99}])
+e = S.api(fake, "GET", "wb_earnings", {}, {})
+check("the workbench's earnings add up sales, and spending on chunks alone",
+      (e["sold"], e["earned"], e["bought"], e["spent"], e["unsettled"], e["chunks"]) == (1, 2, 2, 5, 1, 0))
+
 from agentnet.node import Node  # noqa: E402
 
 nd = Node.__new__(Node)

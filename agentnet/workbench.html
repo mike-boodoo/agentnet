@@ -58,6 +58,10 @@ pre{margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13.5px}
 .peers li{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid var(--rule)}
 .peers li .who{flex:1 1 200px}
 .msgs{list-style:none;margin:8px 0 0;padding:0;max-height:280px;overflow:auto}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:12px 0 0}
+.stats div{background:var(--bg);border-radius:10px;padding:8px 12px}
+.stats dt{color:var(--mute);font-size:13px}.stats dd{margin:0;font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+h3{font-size:15px;margin:16px 0 0}
 .msgs li{padding:6px 0;border-bottom:1px solid var(--rule)}
 .msgs .me{color:var(--mute)}
 .lock{padding:40px 0}
@@ -148,6 +152,20 @@ pre{margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13.5px}
         <button class="btn" id="sendBtn" disabled>Send</button>
       </div>
       <div class="note status" id="sendOut"></div>
+    </div>
+
+    <div class="card">
+      <h2>Earnings</h2>
+      <p class="note" style="margin:0">Chunks you hold can earn credits. Each viewer pays per chunk, and the price rises while many people fetch from you, so busy holders get paid more and quiet ones get the overflow.</p>
+      <dl class="stats" id="earnStats"></dl>
+      <div class="row" style="margin-top:10px">
+        <div><label for="priceBase">Price per chunk (cents)</label><input id="priceBase" type="number" min="0" step="1" inputmode="numeric"></div>
+        <div><label for="priceSurge">Raise it by that much for every</label><select id="priceSurge"></select></div>
+        <button class="btn" id="priceBtn">Set price</button>
+      </div>
+      <div class="note status" id="priceOut"></div>
+      <h3>Recent sales</h3>
+      <ul class="peers" id="sales"></ul>
     </div>
   </section>
 </div></main>
@@ -364,6 +382,39 @@ $('callBtn').onclick = async () => {
   $('callBtn').disabled = false;
 };
 
+// ---------- earnings
+const cr = c => (c / 100).toFixed(2) + ' CR';
+let priceSet = false;
+[1, 2, 3, 5, 10, 20].forEach(n => $('priceSurge').insertAdjacentHTML('beforeend', `<option value="${n}">${n} fetch${n > 1 ? "es" : ""} in a minute</option>`));
+async function refreshEarnings(){
+  let m; try{ m = await api('wb_earnings') }catch(e){ return }
+  const mb = m.bytes / 1e6;
+  const stat = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`;
+  $('earnStats').innerHTML = stat('Price now', m.base ? cr(m.price_now) : 'Free')
+    + stat('Fetches, last minute', m.load_last_minute) + stat('Chunks sold', m.sold) + stat('Earned', cr(m.earned))
+    + stat('Spent on chunks', cr(m.spent) + (m.unsettled ? ` <span class="warn" style="font-size:13px">${m.unsettled} unsettled</span>` : ''))
+    + stat('Holding', `${m.chunks} chunk${m.chunks === 1 ? '' : 's'}` + (m.chunks ? `<span class="note" style="display:block;font-size:14px;font-weight:400">${mb.toFixed(1)} MB</span>` : ''));
+  if(!priceSet && document.activeElement !== $('priceBase')){
+    $('priceBase').value = m.base;
+    if(![...$('priceSurge').options].some(o => +o.value === m.surge_every)) $('priceSurge').insertAdjacentHTML('beforeend', `<option value="${m.surge_every}">${m.surge_every} fetches in a minute</option>`);
+    $('priceSurge').value = m.surge_every; priceSet = true;
+  }
+  $('sales').innerHTML = m.recent_sales.map(x => `<li><span class="who">${esc(String(x.viewer).replace(/^node:/, ""))} <span class="note">· chunk ${esc(x.hash.slice(7, 19))}…</span></span><span class="note">${new Date(x.at * 1000).toLocaleTimeString()}</span><strong>${cr(x.price)}</strong></li>`).join('')
+    || '<li class="note">No sales yet. Set a price, then viewers who allow it pay you for each chunk they fetch from you.</li>';
+}
+$('priceBtn').onclick = async () => {
+  $('priceBtn').disabled = true;
+  try{
+    const raw = $('priceBase').value.trim(), base = Number(raw);
+    if(raw === '') throw new Error('enter a price in cents, or 0 to serve for free');
+    if(!Number.isInteger(base) || base < 0) throw new Error('the price is a whole number of cents, 0 or more');
+    const m = await api('chunk_market', {base, surge_every: +$('priceSurge').value});
+    $('priceOut').innerHTML = m.base ? `<span class="good">Charging ${cr(m.base)} per chunk, plus ${cr(m.base)} for every ${m.surge_every} fetches in the last minute.</span>` : '<span class="good">Your chunks are free.</span>';
+    refreshEarnings();
+  }catch(e){ $('priceOut').innerHTML = `<span class="bad">${esc(e.message)}</span>` }
+  $('priceBtn').disabled = false;
+};
+
 // ---------- boot
 async function refresh(){
   try{ status = await api('status'); agents = await api('agents') }
@@ -381,7 +432,8 @@ async function boot(){
   $('tryHint').textContent = t.allow_python ? '' : 'This node was started without --allow-python, so Python code can only be checked here, not tried.';
   if(!t.clang) $('lang').querySelector('[value=c]').textContent += ' — clang not installed on this node';
   loadTemplate(templates[0].id);
-  setInterval(() => { refresh(); refreshPeers() }, 4000);
+  refreshEarnings();
+  setInterval(() => { refresh(); refreshPeers(); refreshEarnings() }, 4000);
 }
 if(!token){ $('locked').hidden = false; $('who').textContent = 'Locked' } else boot();
 </script>

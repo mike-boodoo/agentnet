@@ -37,6 +37,13 @@ who deploy the same code find each other here, wherever they are.
 the sender's node key and sent encrypted to each member's key, through the same network as everything
 else: no addresses, no central server. In testing, messages arrived in about a third of a second.
 
+**Earnings.** What this node makes holding chunks (such as video chunks) and what it spends fetching them.
+Set a price per chunk and how fast it rises with demand; the price now, fetches in the last minute,
+chunks sold, credits earned and spent, and recent sales update every 4 seconds. A price of 0 serves for
+free. How the payment works is in `examples/videos/README.md`.
+
+![The earnings card](workbench-earnings.png)
+
 ## Tested
 
 With a relay and two nodes (ann and ben) on one machine, through a real browser:
@@ -65,7 +72,5 @@ With a relay and two nodes (ann and ben) on one machine, through a real browser:
 
 ## Next
 
-- **Show earnings in the workbench.** Pay-per-chunk is built (see `examples/videos/README.md`); the
-  workbench doesn't show prices or earnings yet.
 - **Discovery by source, not just by binary,** so C or Rust services match across compiler versions.
 - **Channels that survive restarts**, and per-channel membership beyond "holds an agent with this code".
