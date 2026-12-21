@@ -16,12 +16,14 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from . import workbench as W
 from .apps import MINT_SRC
 from .node import Node
 from .wire import dumps, loads, save
 
 MAX_BODY = 16 * 1024 * 1024
 UI_PATH = os.path.join(os.path.dirname(__file__), "ui.html")
+WORKBENCH_PATH = os.path.join(os.path.dirname(__file__), "workbench.html")
 
 
 def _http(url, body=None, timeout=6):
@@ -130,6 +132,9 @@ def make_handler(node: Node):
                 if u.path == "/" and method == "GET":
                     with open(UI_PATH, "rb") as f:
                         return self._send(200, raw=f.read(), ctype="text/html; charset=utf-8")
+                if u.path == "/workbench" and method == "GET":
+                    with open(WORKBENCH_PATH, "rb") as f:
+                        return self._send(200, raw=f.read(), ctype="text/html; charset=utf-8")
                 if u.path == "/net/pull":
                     items, nxt = node.since(int(q.get("since", 0)), min(int(q.get("limit", 300)), 1000))
                     return self._send(200, {"items": items, "next": nxt})
@@ -195,6 +200,19 @@ def api(node: Node, method: str, path: str, q: dict, b: dict):
         return node.refund(b["phash"])
     if path == "rotate":
         return node.rotate(b["agent"], b["remove"], b["add"])
+    if path == "wb_templates":
+        return {"templates": W.templates(), "clang": bool(W.clang_path()), "allow_python": node.runtime.allow_python}
+    if path == "wb_build":
+        return W.build(b["lang"], b.get("source", ""), b.get("wasm_b64", ""))
+    if path == "wb_try":
+        code = W.code_bytes(b["runtime"], b.get("source", ""), b.get("wasm_b64", ""))
+        return W.try_run(node, b["runtime"], code, b.get("state"), b.get("request") or {}, bool(b.get("anonymous")))
+    if path == "code_peers":
+        return {"hash": b["hash"], "agents": W.code_peers(node, b["hash"])}
+    if path == "chan_send":
+        return node.chan_send(b["topic"], b.get("data"), b.get("to"))
+    if path == "chan_recv":
+        return node.chan_recv(b["topic"], int(b.get("since", 0)), float(b.get("wait", 20)))
     if path == "chunk_put":
         return {"hash": node.chunks.put(b["data"])}
     if path == "chunk_get":

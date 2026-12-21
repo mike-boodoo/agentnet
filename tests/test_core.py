@@ -97,4 +97,16 @@ try:
 except ValueError:
     check("a filled mailbox slot cannot be overwritten", True)
 check("a drop is read once, then gone", db.take("a" * 32) == b"sealed" and db.take("a" * 32) is None)
+from agentnet import workbench as W  # noqa: E402
+
+pairs = {"counter.c": "examples/counter.c", "notes.py": "examples/notes.py", "agentnet.h": "examples/agentnet.h",
+         "payments.py": "examples/conversion/payments_agent.py", "video_channel.py": "examples/videos/channel_agent.py"}
+check("workbench templates match the examples they were copied from",
+      all(open(os.path.join(W.TEMPLATES_DIR, t)).read() == open(os.path.join(ROOT, e)).read() for t, e in pairs.items()))
+check("every Python template passes the workbench check",
+      all(W.build("python", t["source"])["ok"] for t in W.templates() if t["lang"] == "python"))
+bad = W.build("python", "def handle(state, request, ctx)\n    pass\n")
+check("a syntax error is reported with its line", not bad["ok"] and bad["diagnostics"][0]["line"] == 1)
+check("using the clock is flagged as nondeterministic",
+      any("time" in d["message"] for d in W.build("python", "import time\ndef handle(s, r, c):\n    pass\n")["diagnostics"]))
 print("all core checks passed")

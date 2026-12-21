@@ -32,9 +32,9 @@ from .crypto import (G, P, Q, ProofError, address_of, combine_in_exponent, dleq_
                      ring_sign, ring_verify, schnorr_challenge, schnorr_sign, schnorr_verify)
 from .index import Index, body, record_id, record_msg
 from .runtime import DEFAULT_FUEL, AgentError, Runtime, code_hash
-from .wire import load, save
+from .wire import dumps, load, save
 
-LIVE_ONLY = {"share", "nonce", "sign", "reshare", "sync_req", "custody", "chunk_get"}
+LIVE_ONLY = {"share", "nonce", "sign", "reshare", "sync_req", "custody", "chunk_get", "chan"}
 BACKOFF = 2.5          # seconds each lower-priority custodian waits before coordinating
 SHARE_WAIT = 8.0
 SIGN_WAIT = 15.0
@@ -105,6 +105,9 @@ class Node:
         self.peers = list(peers)
         self.chunks = C.ChunkStore(self._p("chunks"))   # kept by choice, never gossiped
         self.dropbox = C.DropBox()                        # mailbox slots this node relays for others
+        self.rooms: dict[str, collections.deque] = {}     # live channels: topic -> recent messages
+        self.room_cv = threading.Condition()
+        self.room_seq = 0
         self.push_q: queue.Queue = queue.Queue()
         self.invoices = load(self._p("invoices.json"), {})
         self.payments = load(self._p("payments.json"), [])
@@ -342,6 +345,55 @@ class Node:
 
     def fetch_chunks(self, hashes: list[str], holders: list[str], parallel=C.PARALLEL) -> dict:
         return C.fetch_many(self, hashes, holders, parallel)
+
+    # ------------------------------------------------------------------ live channels ("sockets")
+    # Signed messages between nodes, carried like every other control message: encrypted to each
+    # recipient's key, no destination on the wire, no IP addresses. A topic "code:<hash>" is the room of
+    # everyone holding an agent that runs that code.
+    def room_members(self, topic: str) -> list[str]:
+        if topic.startswith("code:"):
+            chash = topic[5:]
+            return sorted({a for r in self.index.live() if r["code"] == chash and r["kind"] != "node"
+                           for a in r["custodians"].values()})
+        return []
+
+    def _room_add(self, topic: str, sender: str, data, ts) -> dict:
+        with self.room_cv:
+            self.room_seq += 1
+            m = {"seq": self.room_seq, "from": sender, "from_name": self._name(sender), "data": data, "ts": ts}
+            self.rooms.setdefault(topic, collections.deque(maxlen=500)).append(m)
+            while len(self.rooms) > 200:
+                self.rooms.pop(next(iter(self.rooms)))
+            self.room_cv.notify_all()
+        return m
+
+    def chan_send(self, topic: str, data, to: list[str] | None = None) -> dict:
+        if not isinstance(topic, str) or not 0 < len(topic) <= 120:
+            raise ValueError("topic must be 1 to 120 characters")
+        if len(dumps(data)) > 16_000:
+            raise ValueError("a channel message is at most 16 KB; send bigger things as chunks")
+        targets = [self.node_rec(n)["addr"] for n in to] if to else self.room_members(topic)
+        sent = [a for a in dict.fromkeys(targets) if a != self.addr]
+        for a in sent:
+            self.send_node(a, {"type": "ctl", "op": "chan", "topic": topic, "data": data}, ttl=60)
+        m = self._room_add(topic, self.addr, data, now())
+        return {"seq": m["seq"], "sent_to": [self._name(a) for a in sent]}
+
+    def _ctl_chan(self, msg: dict):
+        topic, data = msg.get("topic"), msg.get("data")
+        if isinstance(topic, str) and 0 < len(topic) <= 120 and len(dumps(data)) <= 16_000:
+            self.stats["chan_msgs"] += 1
+            self._room_add(topic, msg["sender"], data, msg.get("ts"))
+
+    def chan_recv(self, topic: str, since: int = 0, wait: float = 20.0) -> dict:
+        deadline = time.time() + max(0.0, min(float(wait), 25.0))
+        with self.room_cv:
+            while True:
+                msgs = [m for m in self.rooms.get(topic, ()) if m["seq"] > since]
+                left = deadline - time.time()
+                if msgs or left <= 0:
+                    return {"messages": msgs, "next": max([since] + [m["seq"] for m in msgs])}
+                self.room_cv.wait(left)
 
     def _is_custodian_node(self, rec: dict, node_addr: str, cid=None) -> bool:
         cust = rec["custodians"]

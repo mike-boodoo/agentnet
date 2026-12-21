@@ -56,7 +56,11 @@ plaintext, keys or shares.
 | `agentnet invoice --amount 12.50 --memo "…"` | Print a payment code to send someone |
 | `agentnet pay CODE_FILE` (or `-` for stdin) | Preview, confirm, pay; the payee's preimage is your receipt |
 | `agentnet refund PHASH` | Reclaim a lock the payee never claimed, after it expires |
-| `agentnet agents`, `status`, `events`, `ui` | Look around |
+| `agentnet agents`, `status`, `events`, `ui`, `workbench` | Look around; open the UI or the workbench |
+
+**The workbench** (`agentnet workbench` prints its address) is a page for writing a service in Python or C,
+checking and trying it, deploying it, seeing everyone else who runs the same code, and talking to them on a
+live channel. See `docs/workbench.md`.
 
 Everything is also in the local web UI: paste code to deploy, call agents, paste a payment code to pay,
 request payments, and watch a live map of nodes and the agents they hold.

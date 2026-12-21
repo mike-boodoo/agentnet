@@ -17,4 +17,4 @@ agentnet = "agentnet.cli:main"
 packages = ["agentnet", "agentnet.apps"]
 
 [tool.setuptools.package-data]
-agentnet = ["ui.html"]
+agentnet = ["ui.html", "workbench.html", "templates/*"]

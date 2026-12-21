@@ -150,6 +150,11 @@ def cmd_ui(a):
     print(f"{srv['url']}/#token={cfg['token']}")
 
 
+def cmd_workbench(a):
+    cfg, srv = load(os.path.join(home_of(a), "node.json")), load(os.path.join(home_of(a), "serve.json"))
+    print(f"{srv['url']}/workbench#token={cfg['token']}")
+
+
 def cmd_events(a):
     for e in api(a, "events"):
         print(f"{e['kind']:8s} {e['text']}")
@@ -178,6 +183,7 @@ def main(argv=None):
     p("status", cmd_status, "show this node")
     p("agents", cmd_agents, "list agents in the index")
     p("ui", cmd_ui, "print the local web UI address")
+    p("workbench", cmd_workbench, "print the workbench address: write, check, try and deploy code")
     p("events", cmd_events, "show recent events")
     s = p("deploy", cmd_deploy, "turn code into an agent")
     s.add_argument("file")

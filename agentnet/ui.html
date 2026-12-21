@@ -60,8 +60,11 @@ td.n{text-align:right;font-variant-numeric:tabular-nums}
 </head>
 <body>
 <header class="band"><div class="wrap">
-  <h1 id="title">agentnet</h1>
-  <div class="sub" id="who">Connecting…</div>
+  <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:end;justify-content:space-between">
+    <div><h1 id="title">agentnet</h1>
+    <div class="sub" id="who">Connecting…</div></div>
+    <a class="btn" id="wbLink" href="/workbench" style="display:inline-flex;align-items:center;text-decoration:none">Workbench</a>
+  </div>
 </div></header>
 
 <div id="locked" class="band" hidden><div class="wrap lock">
@@ -248,6 +251,7 @@ $('f-invoice').onsubmit=e=>{e.preventDefault();busy(e.submitter,async()=>{if(!$(
 $('w-faucet').onclick=e=>busy(e.target,async()=>{const r=await api('faucet',{mint:$('w-mint').value,amount:10000});if(r.reply.error)throw new Error(r.reply.error)});
 $('w-mint').onchange=()=>{balAt=0;refresh()};
 
+$('wbLink').href='/workbench#token='+(token||'');
 if(!token){$('locked').hidden=false;$('who').textContent='Locked'}else{$('app').hidden=false;refresh();setInterval(refresh,2500)}
 }
 </script>
