@@ -20,7 +20,8 @@ Find pc-a's address:
 | Linux, same network | `hostname -I` (first address) |
 | Tailscale | `tailscale ip -4` |
 
-Below, `PC_A` stands for that address.
+Below, `PC_A` stands for that address. With Tailscale's MagicDNS on (the default), pc-a's machine name
+as shown by `tailscale status` works too.
 
 ## 2. Install on both computers
 
@@ -50,6 +51,17 @@ agentnet serve --host 0.0.0.0 --port 7070 --allow-python
 ```
 
 If the computer asks whether Python may accept incoming connections, allow it. Leave this running.
+
+**With Tailscale, bind to the Tailscale address instead** (macOS and Linux):
+
+```bash
+agentnet serve --host "$(tailscale ip -4)" --port 7070 --allow-python
+```
+
+Then only computers on your tailnet can reach pc-a, not whatever Wi-Fi it happens to be on. `agentnet ui`
+then prints the Tailscale address instead of `127.0.0.1`; that's expected. If your tailnet has access rules
+(ACLs), they must let pc-b reach pc-a on port 7070; the default rules allow it. `tailscale ping PC_A` from
+pc-b checks that the two can see each other.
 
 `--host 0.0.0.0` makes pc-a reachable from the other computer. It also exposes pc-a's control API over plain
 HTTP, guarded by its token, which is fine on your own network or Tailscale but not on a public one.
@@ -142,7 +154,8 @@ same agents and calls, and its "Call an agent" box takes the same JSON as the co
 ## Windows
 
 - Activate the environment with `.venv\Scripts\activate` instead of `. .venv/bin/activate`.
-- Find pc-a's address with `ipconfig` (IPv4 Address) or `tailscale ip -4`.
+- Find pc-a's address with `ipconfig` (IPv4 Address) or `tailscale ip -4`. To bind to the Tailscale address,
+  run `tailscale ip -4` and pass the result to `--host` yourself.
 - Allow Python through Windows Defender Firewall when asked, on private networks.
 - JSON in quotes is fragile in older PowerShell and in `cmd`. Use PowerShell 7.3 or later, WSL, or the web
   UI's "Call an agent" box for the `agentnet call` steps.
