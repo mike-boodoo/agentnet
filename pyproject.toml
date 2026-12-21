@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentnet"
+version = "0.1.0"
+description = "Run code as agents addressed by keys and proofs instead of IP addresses: joint custody, just-in-time execution, test-credit payments."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["cryptography>=42", "wasmtime>=20"]
+
+[project.scripts]
+agentnet = "agentnet.cli:main"
+
+[tool.setuptools]
+packages = ["agentnet", "agentnet.apps"]
+
+[tool.setuptools.package-data]
+agentnet = ["ui.html"]

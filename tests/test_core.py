@@ -1,0 +1,83 @@
+"""Fast checks of the primitives (no network). Run: python tests/test_core.py"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from agentnet.crypto import (G, P, Q, ProofError, address_of, combine_in_exponent, dleq_prove, dleq_verify,
+                             feldman_eval, gpow, keygen, lagrange, partial_sign, partial_verify, poly_deal,
+                             rand_scalar, ring_sign, ring_verify, schnorr_challenge, schnorr_sign, schnorr_verify)
+from agentnet.envelope import open_with_secret, seal, tag_matches, well_formed
+from agentnet.index import Index, record_id, record_msg
+from agentnet.runtime import Runtime
+from agentnet.wire import dumps, loads
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def check(name, cond):
+    print(("ok   " if cond else "FAIL ") + name)
+    if not cond:
+        sys.exit(1)
+
+
+x, X = keygen()
+shares, commits = poly_deal(x, 2, [1, 2, 3])
+check("feldman commitments match shares", all(feldman_eval(commits, i) == gpow(G, s) for i, s in shares.items()))
+d, D = keygen()
+env = loads(dumps(seal(X, D, {"hello": "world"})))
+check("envelope survives the wire", well_formed(env) and tag_matches(env, d))
+check("wrong detection key misses", not tag_matches(env, keygen()[0]))
+S = combine_in_exponent({1: gpow(env["R"], shares[1]), 3: gpow(env["R"], shares[3])})
+check("any 2 of 3 shares open it", open_with_secret(env, S) == {"hello": "world"})
+try:
+    open_with_secret(env, gpow(env["R"], shares[1]))
+    check("one share alone fails", False)
+except ProofError:
+    check("one share alone fails", True)
+C, c, s = dleq_prove(shares[2], env["R"], "ctx")
+check("decryption share proof verifies", dleq_verify(gpow(G, shares[2]), env["R"], C, c, s, "ctx"))
+check("forged decryption share is caught", not dleq_verify(gpow(G, shares[2]), env["R"], C * G % P, c, s, "ctx"))
+
+ks = {1: rand_scalar(), 3: rand_scalar()}
+R = gpow(G, ks[1]) * gpow(G, ks[3]) % P
+ch = schnorr_challenge(X, R, "m")
+parts = {i: partial_sign(ks[i], shares[i], ch, lagrange(i, [1, 3])) for i in ks}
+check("partial signatures verify", all(partial_verify(parts[i], gpow(G, ks[i]), gpow(G, shares[i]), ch, lagrange(i, [1, 3])) for i in ks))
+check("threshold signature verifies under the agent key", schnorr_verify(X, "m", (ch, sum(parts.values()) % Q)))
+
+keys = [keygen() for _ in range(5)]
+ring = [k[1] for k in keys]
+sig = ring_sign(keys[3][0], ring, "msg")
+check("ring signature verifies", ring_verify(ring, "msg", sig))
+check("ring signature binds the message", not ring_verify(ring, "other", sig))
+
+rec = {"addr": address_of(X), "X": X, "D": D, "name": "a", "kind": "joint", "t": 2,
+       "verif": {str(i): gpow(G, s) for i, s in shares.items()}, "custodians": {"1": "n1", "2": "n2", "3": "n3"},
+       "runtime": "wasm", "code": "sha256:00", "seq": 1, "prev": None}
+rec["sig"] = schnorr_sign(x, record_msg(rec))
+nxt = dict(rec, seq=2, prev=record_id(rec), custodians={"1": "n1", "2": "n2", "4": "n4"},
+           verif={"1": rec["verif"]["1"], "2": rec["verif"]["2"], "4": rec["verif"]["3"]})
+nxt.pop("sig")
+nxt["sig"] = schnorr_sign(x, record_msg(nxt))
+ix = Index()
+ix.add(loads(dumps(nxt)))
+check("out-of-order record waits", ix.head(rec["addr"]) is None)
+ix.add(loads(dumps(rec)))
+check("predecessor arrives, log completes", ix.head(rec["addr"])["seq"] == 2 and ix.prove_member(rec["addr"]))
+bad = dict(rec, name="evil", seq=3, prev=record_id(nxt))
+bad["sig"] = schnorr_sign(keygen()[0], record_msg(bad))
+try:
+    ix.add(bad)
+    check("record signed by another key is rejected", False)
+except ProofError:
+    check("record signed by another key is rejected", True)
+
+rt = Runtime()
+counter = open(os.path.join(ROOT, "examples", "counter.wasm"), "rb").read()
+st, rep, fuel = rt.run("wasm", counter, {"n": 1}, {"add": 2}, {"now": 0})
+check("wasm counter runs and meters fuel", rep == {"n": 3} and fuel > 0)
+spin = open(os.path.join(ROOT, "examples", "spin.wasm"), "rb").read()
+_, rep, fuel = rt.run("wasm", spin, None, {"loops": 10 ** 9}, {}, max_fuel=200_000)
+check("runaway code stops at its fuel limit and is billed for it", rep == {"error": "out of fuel"} and fuel == 200_000)
+print("all core checks passed")

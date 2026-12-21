@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>agentnet node</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#0e1116,#f2f3f5);--mute:light-dark(#596070,#9aa1ad);--rule:light-dark(#e3e5e9,#262c35);--card:light-dark(#f5f6f8,#151a22);--blue:#0a5cff;--good:light-dark(#00804a,#3ccf8e);--bad:light-dark(#c81e17,#ff6b63)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding:clamp(18px,3vw,36px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header{border-bottom:6px solid var(--ink)}
+h1{font-weight:800;font-size:clamp(30px,4vw,44px);line-height:1.05;margin:0}
+h2{font-weight:800;font-size:22px;margin:0 0 8px}
+.sub{color:var(--mute);font-size:15px;margin-top:6px}
+.mono,code,textarea{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace}
+.mono{font-size:13px;overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:32px;align-items:start}
+@media(max-width:960px){.grid{grid-template-columns:minmax(0,1fr)}}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.tab{min-height:44px;padding:0 18px;border-radius:22px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);font:600 15px inherit;font-family:inherit;cursor:pointer}
+.tab[aria-selected=true]{background:var(--ink);color:var(--bg)}
+.btn{min-height:44px;padding:0 18px;border-radius:22px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);font:600 15px Figtree,system-ui,sans-serif;cursor:pointer}
+.btn.primary{background:var(--ink);color:var(--bg)}
+.btn:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+label{display:block;font-weight:600;font-size:14px;margin:10px 0 4px}
+input,select,textarea{font-size:16px;color:var(--ink);background:var(--bg);border:2px solid var(--ink);border-radius:10px;padding:9px 12px;width:100%}
+textarea{min-height:190px;white-space:pre;overflow-x:auto;line-height:1.5;resize:vertical}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-top:12px}
+.row>*{flex:1 1 140px}
+.row>.btn{flex:0 0 auto}
+.checks{display:flex;flex-wrap:wrap;gap:8px}
+.checks label{display:flex;align-items:center;gap:6px;margin:0;border:2px solid var(--rule);border-radius:20px;padding:6px 12px;font-weight:600;min-height:40px;cursor:pointer}
+.checks input{width:18px;height:18px}
+.card{background:var(--card);border-radius:14px;padding:14px 16px;margin-top:14px}
+.card.ok{background:color-mix(in srgb,var(--good) 13%,var(--bg))}
+.card.err{background:color-mix(in srgb,var(--bad) 13%,var(--bg))}
+.card pre{margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+.big{font-size:26px;font-weight:800;line-height:1.15}
+.note{color:var(--mute);font-size:14px}
+.map{width:100%;height:auto;display:block}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:600;color:var(--mute);font-size:13px;border-bottom:2px solid var(--ink);padding:6px 8px}
+td{border-bottom:1px solid var(--rule);padding:7px 8px;vertical-align:top}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+.chip{display:inline-block;font-size:12.5px;font-weight:600;border-radius:10px;padding:1px 8px;border:1.5px solid currentColor;white-space:nowrap}
+.log{list-style:none;margin:0;padding:0;font-size:15px;max-height:340px;overflow:auto}
+.log li{padding:6px 0;border-bottom:1px solid var(--rule)}
+.good{color:var(--good)}.bad{color:var(--bad)}
+.wallet{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.wallet .big{flex:1 1 auto}
+.lock{padding:40px 0}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <h1 id="title">agentnet</h1>
+  <div class="sub" id="who">Connecting…</div>
+</div></header>
+
+<div id="locked" class="band" hidden><div class="wrap lock">
+  <h2>This page needs the node's token</h2>
+  <p>Open the address printed by <code>agentnet ui</code>; it ends with <code>#token=…</code>.</p>
+</div></div>
+
+<main id="app" hidden>
+<section class="band"><div class="wrap grid">
+  <div>
+    <div class="tabs" role="tablist">
+      <button class="tab" role="tab" data-t="deploy" aria-selected="true">Deploy code</button>
+      <button class="tab" role="tab" data-t="call" aria-selected="false">Call an agent</button>
+      <button class="tab" role="tab" data-t="pay" aria-selected="false">Pay a code</button>
+      <button class="tab" role="tab" data-t="invoice" aria-selected="false">Request payment</button>
+    </div>
+
+    <form id="f-deploy" data-p="deploy">
+      <label for="d-code">Paste Python, or choose a .wasm file below</label>
+      <textarea id="d-code" spellcheck="false" placeholder="def handle(state, request, ctx):&#10;    n = (state or {}).get('n', 0) + request.get('add', 1)&#10;    return {'state': {'n': n}, 'reply': {'n': n}}"></textarea>
+      <div class="row">
+        <div><label for="d-file">WebAssembly file (sandboxed)</label><input id="d-file" type="file" accept=".wasm,.py"></div>
+        <div><label for="d-name">Agent name</label><input id="d-name" value="counter" required></div>
+      </div>
+      <label>Custodians: the nodes that hold its key</label>
+      <div class="checks" id="d-nodes"></div>
+      <div class="row">
+        <div><label for="d-t">Quorum</label><select id="d-t"></select></div>
+        <button class="btn primary" type="submit">Deploy</button>
+      </div>
+      <div class="note" style="margin-top:8px">Python runs only on nodes started with <code>--allow-python</code>. WebAssembly runs anywhere, metered by fuel.</div>
+    </form>
+
+    <form id="f-call" data-p="call" hidden>
+      <div class="row">
+        <div><label for="c-agent">Agent</label><select id="c-agent"></select></div>
+        <div><label for="c-fuel">Max fuel</label><input id="c-fuel" type="number" value="50000000" min="1"></div>
+      </div>
+      <label for="c-req">Request (JSON)</label>
+      <textarea id="c-req" spellcheck="false" style="min-height:110px">{"add": 1}</textarea>
+      <div class="row">
+        <label style="display:flex;gap:8px;align-items:center;font-weight:600;margin:0"><input type="checkbox" id="c-anon" style="width:20px;height:20px"> Call anonymously (ring proof)</label>
+        <button class="btn primary" type="submit">Call</button>
+      </div>
+    </form>
+
+    <form id="f-pay" data-p="pay" hidden>
+      <label for="p-code">Payment code</label>
+      <textarea id="p-code" spellcheck="false" placeholder="devpal v1&#10;pay      12.50 CR&#10;to       agt:…&#10;mint     agt:…&#10;lock     sha256:…"></textarea>
+      <div class="row"><button class="btn" type="button" id="p-prev">Preview</button><button class="btn primary" type="submit" id="p-send">Approve and pay</button></div>
+    </form>
+
+    <form id="f-invoice" data-p="invoice" hidden>
+      <div class="row">
+        <div><label for="i-amt">Amount (CR)</label><input id="i-amt" type="number" step="0.01" min="0.01" value="12.50"></div>
+        <div><label for="i-mint">Mint</label><select id="i-mint"></select></div>
+      </div>
+      <label for="i-memo">Memo</label><input id="i-memo" value="Invoice">
+      <div class="row"><button class="btn primary" type="submit">Create payment code</button></div>
+    </form>
+
+    <div id="out"></div>
+  </div>
+
+  <div>
+    <svg id="map" class="map" viewBox="0 0 620 440" role="img" aria-label="Network map: nodes as stations, each jointly held agent a coloured line through its custodians"></svg>
+    <div class="card">
+      <div class="wallet"><div class="big" id="bal">–</div>
+        <select id="w-mint" aria-label="Mint" style="width:auto"></select>
+        <button class="btn" id="w-faucet">Get 100 test CR</button></div>
+      <div class="note">Test credits only. Balances live in the mint's jointly held state.</div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" style="background:var(--card)"><div class="wrap">
+  <h2>Agents</h2>
+  <div class="tbl"><table><thead><tr><th>Agent</th><th>Address</th><th>Custody</th><th>Runtime</th><th>Held by</th><th class="n">State seq</th></tr></thead><tbody id="agents"></tbody></table></div>
+</div></section>
+
+<section class="band"><div class="wrap grid">
+  <div><h2>Recent calls and payments</h2><ul class="log" id="calls"></ul></div>
+  <div><h2>Node events</h2><ul class="log" id="events"></ul></div>
+</div></section>
+</main>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const token=(location.hash.match(/token=([^&]+)/)||[])[1];
+const clip=v=>{const s=JSON.stringify(v);return s.length>90?s.slice(0,88)+'…':s};
+const money=c=>(c/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+' CR';
+const COLORS=['#e6261f','#0a5cff','#ffb400','#00a05a','#8f3fd6','#ff6b00','#0097a7'];
+let agents=[],status=null,lastEv=0;
+
+async function api(path,body){
+  const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'X-Token':token,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const j=await r.json();if(!r.ok)throw new Error(j.error||r.statusText);return j}
+function show(kind,html){$('out').innerHTML=`<div class="card ${kind}">${html}</div>`}
+async function busy(btn,fn){const b=btn,t=b.textContent;b.disabled=true;b.textContent='Working…';
+  try{await fn()}catch(e){show('err',`<b>Didn't work.</b><p style="margin:4px 0 0">${esc(e.message)}</p>`)}finally{b.disabled=false;b.textContent=t;balAt=0;refresh()}}
+
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x===t));
+  document.querySelectorAll('form[data-p]').forEach(f=>f.hidden=f.dataset.p!==t.dataset.t);$('out').innerHTML=''});
+
+const nodes=()=>agents.filter(a=>a.kind==='node');
+const mints=()=>agents.filter(a=>a.mint);
+function fillSelect(sel,list,label){const cur=sel.value;sel.innerHTML=list.map(a=>`<option value="${esc(a.addr)}">${esc(label(a))}</option>`).join('');if(list.some(a=>a.addr===cur))sel.value=cur}
+function renderForms(){
+  const box=$('d-nodes'),picked=new Set([...box.querySelectorAll('input:checked')].map(i=>i.value));
+  if(!box.children.length&&status)picked.add(status.addr);
+  box.innerHTML=nodes().map(n=>`<label><input type="checkbox" value="${esc(n.addr)}" ${picked.has(n.addr)?'checked':''}>${esc(n.name.replace('node:',''))}</label>`).join('');
+  box.querySelectorAll('input').forEach(i=>i.onchange=renderQuorum);renderQuorum();
+  fillSelect($('c-agent'),agents.filter(a=>a.kind!=='node'),a=>`${a.name} · ${a.t} of ${a.n}`);
+  fillSelect($('i-mint'),mints(),a=>a.name);fillSelect($('w-mint'),mints(),a=>a.name)}
+function renderQuorum(){const n=$('d-nodes').querySelectorAll('input:checked').length,sel=$('d-t'),cur=+sel.value;
+  const opts=[];for(let t=n>1?Math.floor(n/2)+1:1;t<=Math.max(n,1);t++)opts.push(t);
+  sel.innerHTML=opts.map(t=>`<option value="${t}">${t} of ${n||1}</option>`).join('');if(opts.includes(cur))sel.value=cur}
+
+function renderMap(){
+  const ns=nodes(),W=620,H=440,cx=W/2,cy=H/2+6,R=Math.min(W,H)/2-80,pos={};
+  ns.forEach((n,i)=>{const a=-Math.PI/2+i*2*Math.PI/Math.max(ns.length,1);pos[n.name]=[cx+R*Math.cos(a),cy+R*Math.sin(a)]});
+  let lines='',k=0;
+  for(const a of agents.filter(a=>a.kind!=='node')){const pts=a.custodians.map(c=>pos[c]).filter(Boolean);const col=COLORS[k++%COLORS.length];a._col=col;
+    if(pts.length>1){const off=(k%5-2)*4;lines+=`<polyline points="${pts.concat(a.n>2?[pts[0]]:[]).map(p=>`${p[0]+off},${p[1]+off}`).join(' ')}" fill="none" stroke="${col}" stroke-width="8" stroke-linejoin="round" stroke-linecap="round" opacity=".9"/>`}
+    else if(pts.length===1)lines+=`<circle cx="${pts[0][0]+18+k*3}" cy="${pts[0][1]-18}" r="6" fill="${col}"/>`}
+  let st='';
+  for(const n of ns){const [x,y]=pos[n.name],me=status&&n.addr===status.addr,held=agents.filter(a=>a.kind!=='node'&&a.custodians.includes(n.name));
+    const side=Math.abs(x-cx)>R*0.55,right=x>cx,below=y>cy;
+    const lx=side?(right?x+22:x-22):x,an=side?(right?'start':'end'):'middle',ly=side?y-2:below?y+32:y-34,ly2=side?y+16:below?y+50:y-16;
+    st+=`<circle cx="${x}" cy="${y}" r="13" fill="${me?'var(--ink)':'var(--bg)'}" stroke="var(--ink)" stroke-width="4"/>
+      <text x="${lx}" y="${ly}" text-anchor="${an}" font-size="16" font-weight="800" fill="var(--ink)">${esc(n.name.replace('node:',''))}${me?' (you)':''}</text>
+      <text x="${lx}" y="${ly2}" text-anchor="${an}" font-size="13">${held.map(a=>`<tspan fill="${a._col}" font-weight="600">${esc(a.name)}</tspan>`).join('<tspan fill="var(--mute)"> · </tspan>')||'<tspan fill="var(--mute)">no agents</tspan>'}</text>`}
+  $('map').innerHTML=lines+st+(ns.length?'':`<text x="${cx}" y="${cy}" text-anchor="middle" fill="var(--mute)">waiting for the index…</text>`)}
+
+function renderTables(){
+  $('agents').innerHTML=agents.map(a=>`<tr><td><b>${esc(a.name)}</b>${a.mint?' <span class="chip">mint</span>':''}</td><td class="mono">${esc(a.addr)}</td>
+    <td>${a.kind==='joint'?`<span class="chip" style="color:${a._col||'inherit'}">${a.t} of ${a.n}</span>`:a.kind}</td><td>${esc(a.runtime)}</td>
+    <td>${esc(a.custodians.map(c=>c.replace('node:','')).join(', '))}</td><td class="n">${a.held?a.state_seq:''}</td></tr>`).join('')}
+
+async function refresh(){
+  try{status=await api('status');agents=await api('agents')}catch(e){if(/token/i.test(e.message)){$('app').hidden=true;$('locked').hidden=false}return}
+  $('title').textContent='agentnet · '+status.name;
+  $('who').innerHTML=`<span class="mono">${esc(status.addr)}</span> · ${status.agents} agents in the index, ${status.custody} held here · root <span class="mono">${esc(status.root.slice(0,12))}…</span> · peers: ${esc(status.peers.join(', ')||'none (relay)')}`;
+  renderForms();renderMap();renderTables();
+  const calls=await api('calls'),pays=await api('payments');
+  $('calls').innerHTML=[...pays.slice(0,6).map(p=>`<li><b>Paid ${money(p.amount)}</b> to ${esc(p.to)} · <span class="${p.status==='paid'?'good':'bad'}">${esc(p.status)}</span></li>`),
+    ...calls.slice(0,14).map(c=>`<li><b>${esc(c.agent)}</b> <span class="mono">${esc(clip(c.request))}</span> → <span class="mono">${esc(clip(c.reply))}</span> <span class="note">· ${esc(c.host)} · ${c.ms} ms · fuel ${(c.fuel||0).toLocaleString()}</span></li>`)].join('')||'<li class="note">No calls yet.</li>';
+  const ev=await api('events?since='+lastEv);if(ev.length){lastEv=ev[ev.length-1].ts;
+    for(const e of ev){const li=document.createElement('li');li.innerHTML=`<span class="${e.kind==='security'||e.kind==='error'?'bad':''}">${esc(e.text)}</span>`;$('events').prepend(li)}}
+  if(!$('w-mint').value)$('bal').textContent='No mint yet';else if(Date.now()-balAt>20000)balance()}
+let balAt=0;
+async function balance(){const m=$('w-mint').value;if(!m)return;balAt=Date.now();
+  try{const r=await api('balance',{mint:m});$('bal').textContent=r.reply.error?'–':money(r.reply.balance)}catch{}}
+
+$('f-deploy').onsubmit=e=>{e.preventDefault();busy(e.submitter,async()=>{
+  const on=[...$('d-nodes').querySelectorAll('input:checked')].map(i=>i.value);if(!on.length)throw new Error('Pick at least one custodian.');
+  const f=$('d-file').files[0];let body={name:$('d-name').value.trim(),on,t:+$('d-t').value};
+  if(f){const buf=new Uint8Array(await f.arrayBuffer());let bin='';buf.forEach(b=>bin+=String.fromCharCode(b));
+    Object.assign(body,{runtime:f.name.endsWith('.wasm')?'wasm':'python',code_b64:btoa(bin)})}
+  else{if(!$('d-code').value.trim())throw new Error('Paste Python code or choose a .wasm file.');Object.assign(body,{runtime:'python',code:$('d-code').value})}
+  const r=await api('deploy',body);
+  show('ok',`<div class="big">${esc(r.name)} is live</div><p style="margin:6px 0 0">Address <span class="mono">${esc(r.addr)}</span><br>Held ${r.t} of ${r.n} by ${esc(r.custodians.join(', '))}. Anyone on the network can call it by this address; it runs wherever its custodians are.</p>`)})};
+
+$('f-call').onsubmit=e=>{e.preventDefault();busy(e.submitter,async()=>{let req;try{req=JSON.parse($('c-req').value||'{}')}catch{throw new Error('The request must be valid JSON.')}
+  const r=await api('call',{agent:$('c-agent').value,request:req,anonymous:$('c-anon').checked,fuel:+$('c-fuel').value});const T=r.transition||{};
+  show(r.reply&&r.reply.error?'err':'ok',`<div class="big">Reply from ${esc(r.agent)}</div><pre class="mono">${esc(JSON.stringify(r.reply,null,2))}</pre>
+    <p class="note" style="margin:8px 0 0">Signed by the agent's ${r.quorum>1?'joint ':''}key${T.seq?` · state seq ${T.seq} · ${r.quorum} custodian${r.quorum>1?'s':''} agreed`:''} · fuel ${(r.fuel||0).toLocaleString()} · run on ${esc(r.host)} · ${r.ms} ms</p>`)})};
+
+async function preview(){const r=await api('preview',{code:$('p-code').value});
+  show('',`<div class="big">Pay ${money(r.amount)}</div><p style="margin:4px 0 0">to <b>${esc(r.payee_name)}</b> <span class="mono">${esc(r.to)}</span></p>
+  <p class="note" style="margin:6px 0 0">Through mint ${esc(r.mint_name)} (${esc(r.mint_custody)} custodians). Both are in index root <span class="mono">${esc(r.root.slice(0,12))}…</span>. Funds lock for ${Math.round(r.ttl/60)} min and return if the payee never claims them. Memo: ${esc(r.memo)||'none'}</p>`);return r}
+$('p-prev').onclick=e=>busy(e.target,preview);
+$('f-pay').onsubmit=e=>{e.preventDefault();busy(e.submitter,async()=>{await preview();const r=await api('pay',{code:$('p-code').value});
+  show('ok',`<div class="big">Paid ${money(r.amount)} to ${esc(r.to)}</div><p style="margin:4px 0 0">The payee revealed preimage <span class="mono">${esc(r.preimage.slice(0,16))}…</span>, which opens the lock: the mint released the funds to them.</p>`)})};
+
+$('f-invoice').onsubmit=e=>{e.preventDefault();busy(e.submitter,async()=>{if(!$('i-mint').value)throw new Error('There is no mint yet. Create one with: agentnet mint --on a,b,c');
+  const r=await api('invoice',{amount:Math.round(+$('i-amt').value*100),mint:$('i-mint').value,memo:$('i-memo').value});
+  show('ok',`<div class="big">Payment code</div><pre class="mono" id="inv">${esc(r.code)}</pre><div class="row"><button class="btn" type="button" id="cp">Copy</button></div>`);
+  $('cp').onclick=async()=>{try{await navigator.clipboard.writeText(r.code);$('cp').textContent='Copied'}catch{$('cp').textContent='Select and copy the text above'}}})};
+
+$('w-faucet').onclick=e=>busy(e.target,async()=>{const r=await api('faucet',{mint:$('w-mint').value,amount:10000});if(r.reply.error)throw new Error(r.reply.error)});
+$('w-mint').onchange=()=>{balAt=0;refresh()};
+
+if(!token){$('locked').hidden=false;$('who').textContent='Locked'}else{$('app').hidden=false;refresh();setInterval(refresh,2500)}
+}
+</script>
+</body>
+</html>
