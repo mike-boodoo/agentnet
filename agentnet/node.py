@@ -465,7 +465,7 @@ class Node:
         if not verified:
             raise ProofError(f"reply from {rec['name']} is not signed by the agent's key")
         out = {"agent": rec["name"], "addr": rec["addr"], "reply": reply, "verified": True, "transition": T,
-               "fuel": rep.get("fuel", 0), "host": rep.get("host"), "quorum": rep.get("quorum"),
+               "sig": rep.get("sig"), "fuel": rep.get("fuel", 0), "host": rep.get("host"), "quorum": rep.get("quorum"),
                "ms": int((time.time() - t0) * 1000)}
         self.calls.appendleft({k: out[k] for k in ("agent", "addr", "reply", "fuel", "host", "ms")} | {"ts": now(), "request": request})
         save(self._p("calls.json"), list(self.calls))

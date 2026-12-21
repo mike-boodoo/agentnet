@@ -113,6 +113,9 @@ module works. For C, `examples/agentnet.h` is the whole ABI:
 clang --target=wasm32 -O2 -nostdlib -Wl,--no-entry -o counter.wasm examples/counter.c
 ```
 
+**Converting an existing service.** `examples/conversion/GUIDE.md` walks through a conventional payment API and the
+same service as an agent held by two computers, with a demo that runs both and checks a receipt offline.
+
 **Python (not sandboxed).** See `examples/notes.py`. Custodians accept Python only when started with
 `--allow-python`, so use it on machines you own.
 
