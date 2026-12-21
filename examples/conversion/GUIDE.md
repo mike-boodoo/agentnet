@@ -61,6 +61,9 @@ agentnet deploy payments_agent.py --name payments --on pc-a,pc-b --custody 2/2
 
 ## Two computers
 
+For a full walkthrough on two real machines, including a receipt checked on the other computer, see
+`TWO-COMPUTERS.md`.
+
 Two custodians means `--custody 2/2`: a threshold must be a majority, so 1 of 2 isn't allowed. Both
 computers must then be online for every call, and both re-run every call and must agree before the reply
 is signed. With three computers, `2/3` keeps working when one is off.
