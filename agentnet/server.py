@@ -1,7 +1,8 @@
 """HTTP transport, gossip loops, and the token-protected control API.
 
 /net/pull and /net/push are public: everything they carry is either signed (records), content-addressed
-(code) or encrypted with no destination (envelopes). /api/* controls this node and needs its token.
+(code) or encrypted with no destination (envelopes). /net/drop/<slot> is a short-lived mailbox for one
+encrypted chunk (see chunks.py). /api/* controls this node and needs its token.
 """
 from __future__ import annotations
 
@@ -135,6 +136,18 @@ def make_handler(node: Node):
                 if u.path == "/net/push" and method == "POST":
                     n = sum(node.ingest(it, from_peer=None) for it in self._body().get("items", [])[:1000])
                     return self._send(200, {"new": n})
+                if u.path.startswith("/net/drop/"):   # chunk mailbox: one encrypted write, one read
+                    slot = u.path[len("/net/drop/"):]
+                    if method == "POST":
+                        n = int(self.headers.get("Content-Length") or 0)
+                        if n > MAX_BODY:
+                            raise ValueError("body too large")
+                        node.dropbox.put(slot, self.rfile.read(n))
+                        return self._send(200, {"ok": True})
+                    data = node.dropbox.take(slot)
+                    if data is None:
+                        return self._send(404, {"error": "no such drop"})
+                    return self._send(200, raw=data, ctype="application/octet-stream")
                 if u.path.startswith("/api/"):
                     if self.headers.get("X-Token") != node.token:
                         return self._send(401, {"error": "missing or wrong X-Token"})
@@ -182,6 +195,21 @@ def api(node: Node, method: str, path: str, q: dict, b: dict):
         return node.refund(b["phash"])
     if path == "rotate":
         return node.rotate(b["agent"], b["remove"], b["add"])
+    if path == "chunk_put":
+        return {"hash": node.chunks.put(b["data"])}
+    if path == "chunk_get":
+        data = node.chunks.get(b["hash"])
+        if data is None:
+            raise ValueError("chunk not stored here")
+        return {"hash": b["hash"], "data": data}
+    if path == "chunk_has":
+        return {h: node.chunks.has(h) for h in b["hashes"]}
+    if path == "chunk_fetch":
+        return node.fetch_chunk(b["hash"], list(b["holders"]), b.get("prefer") or [])
+    if path == "chunk_drop":
+        return {"dropped": node.chunks.drop(b["hash"])}
+    if path == "chunk_stats":
+        return node.chunks.stats()
     if path == "sync":
         node.sync_agent(node.index.resolve(b["agent"])["addr"])
         return {"ok": True}

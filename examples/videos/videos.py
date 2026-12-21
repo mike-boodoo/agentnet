@@ -5,6 +5,7 @@
     python examples/videos/videos.py feed                              # every channel on the network
     python examples/videos/videos.py watch CHANNEL POST_ID --out x.mp4 # fetch, verify and save a video
     python examples/videos/videos.py like CHANNEL POST_ID
+    python examples/videos/videos.py release CHANNEL POST_ID           # stop keeping a copy
 
 Uses the node in --home, $AGENTNET_HOME or ~/.agentnet, which must be running (`agentnet serve`).
 Nodes that hold channels must be started with --allow-python.
@@ -13,11 +14,12 @@ How the pieces fit:
 - Discovery: a channel is an agent running channel_agent.py. Every agent's index record carries its code
   hash, and every node has the whole index, so `feed` lists every agent with that hash. That's how two
   people who run the same service find each other: by what they run, not where.
-- Video bytes: split into chunks named by their sha256 hash and published to the network. Nodes pass
-  them along and check each hash, so a chunk can't be altered on the way; the post's video hash then
-  checks the whole file.
-- Metadata (titles, chunk lists, likes) lives in the channel agent's state and every answer is signed by
-  the channel's key.
+- Video bytes: split into chunks named by their sha256 hash and kept only by nodes that choose to: the
+  uploader, and anyone who watched it and keeps a copy. Nothing is broadcast. The channel lists each
+  video's holders by node key, like a tracker, and `watch` fetches missing chunks from them through the
+  network (agentnet/chunks.py), checking every hash.
+- Metadata (titles, chunk lists, holders, likes) lives in the channel agent's state, and every answer is
+  signed by the channel's key.
 """
 import argparse
 import hashlib
@@ -36,7 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "channel_agent.py"), "rb") as f:
     CHANNEL_CODE = f.read()
 CHANNEL_HASH = code_hash(CHANNEL_CODE)
-CHUNK = 1_000_000           # bytes per chunk; the network accepts items up to 8 MB
+CHUNK = 1_000_000           # bytes per chunk (the chunk layer accepts up to 1.5 MB)
 
 
 class Node:
@@ -68,16 +70,8 @@ class Node:
             raise RuntimeError(reply["error"].split(": ", 1)[-1])
         return reply
 
-    def publish(self, items):
-        self._post("/net/push", {"items": items}, timeout=120, token=False)
-
-    def chunk(self, h):
-        p = os.path.join(self.home, "code", h.split(":", 1)[1])
-        if os.path.exists(p):
-            with open(p, "rb") as f:
-                return f.read()
-        return None
-
+    def have(self, hashes):
+        return self.api("chunk_has", {"hashes": hashes})
     @property
     def addr(self):
         return self.api("status")["addr"]
@@ -111,13 +105,12 @@ def cmd_upload(n, a):
     with open(a.file, "rb") as f:
         data = f.read()
     pieces = [data[i:i + CHUNK] for i in range(0, len(data), CHUNK)] or [b""]
-    hashes = [code_hash(p) for p in pieces]
-    for i in range(0, len(pieces), 4):
-        n.publish([{"k": "code", "hash": h, "code": p} for h, p in zip(hashes[i:i + 4], pieces[i:i + 4])])
+    hashes = [n.api("chunk_put", {"data": p})["hash"] for p in pieces]   # stored on this node only
     video = "sha256:" + hashlib.sha256(data).hexdigest()
     r = n.call(ch["addr"], {"op": "post", "video": video, "chunks": hashes, "size": len(data),
                             "title": a.title or os.path.basename(a.file)})
-    print(f"posted #{r['id']} on {ch['name']}: {len(data):,} bytes in {len(pieces)} chunks, {video[:23]}…")
+    print(f"posted #{r['id']} on {ch['name']}: {len(data):,} bytes in {len(pieces)} chunks, {video[:23]}…\n"
+          f"the chunks stay on this node; viewers fetch them from here (and from anyone who keeps a copy)")
 
 
 def cmd_feed(n, a):
@@ -132,9 +125,10 @@ def cmd_feed(n, a):
             rows.append((p["at"], ch["name"], p))
     print(f"{len(n.channels())} channels found by code hash {CHANNEL_HASH[:23]}…\n")
     for at, chname, p in sorted(rows, key=lambda r: -r[0]):
-        have = sum(1 for h in p["chunks"] if n.chunk(h) is not None)
+        have = sum(n.have(p["chunks"]).values())
         print(f"  {chname} #{p['id']}  \"{p['title']}\"  {p['size']:,} bytes  {p['likes']} likes  "
-              f"[{have}/{len(p['chunks'])} chunks here]  {time.strftime('%H:%M:%S', time.localtime(at))}")
+              f"{len(p['holders'])} holders  [{have}/{len(p['chunks'])} chunks here]  "
+              f"{time.strftime('%H:%M:%S', time.localtime(at))}")
 
 
 def cmd_watch(n, a):
@@ -142,17 +136,17 @@ def cmd_watch(n, a):
     p = next((p for p in lst["posts"] if p["id"] == a.id), None)
     if not p:
         sys.exit("no such post")
-    end, parts = time.time() + a.wait, {}
-    while len(parts) < len(p["chunks"]) and time.time() < end:
-        for h in p["chunks"]:
-            if h not in parts and (c := n.chunk(h)) is not None:
-                if code_hash(c) != h:
-                    sys.exit(f"chunk {h[:20]}… is corrupt")
-                parts[h] = c
-        if len(parts) < len(p["chunks"]):
-            time.sleep(0.5)
-    if len(parts) < len(p["chunks"]):
-        sys.exit(f"only {len(parts)} of {len(p['chunks'])} chunks have reached this node; try again shortly")
+    had = n.have(p["chunks"])
+    holders, prefer = list(p["holders"]), []
+    for i, h in enumerate(p["chunks"], 1):
+        if not had[h]:
+            r = n.api("chunk_fetch", {"hash": h, "holders": holders, "prefer": prefer}, timeout=300)
+            holders = [x for x in holders if x not in r["silent"]] or list(p["holders"])  # skip holders that are offline
+            prefer = [r["holder"]]                                                       # stay with one that works
+            print(f"  chunk {i}/{len(p['chunks'])} from {r['from']} ({'relay mailbox' if r.get('via') != 'inline' else 'inline reply'})")
+    parts = {h: n.api("chunk_get", {"hash": h})["data"] for h in p["chunks"]}
+    if any(code_hash(c) != h for h, c in parts.items()):
+        sys.exit("a stored chunk is corrupt")
     data = b"".join(parts[h] for h in p["chunks"])
     if "sha256:" + hashlib.sha256(data).hexdigest() != p["video"]:
         sys.exit("the reassembled video does not match the posted hash")
@@ -160,6 +154,24 @@ def cmd_watch(n, a):
         f.write(data)
     print(f"saved \"{p['title']}\" ({len(data):,} bytes) to {a.out}; every chunk and the whole file match the "
           f"hashes the channel signed")
+    if not a.keep:
+        for h in p["chunks"]:
+            if not had[h]:
+                n.api("chunk_drop", {"hash": h})
+        print("not keeping a copy: the chunks fetched for this were deleted from this node")
+    elif n.addr not in p["holders"]:
+        r = n.call(a.channel, {"op": "hold", "id": a.id})
+        print(f"keeping a copy and listed as a holder ({r['holders']} now); `release` to stop")
+
+
+def cmd_release(n, a):
+    lst = n.call(a.channel, {"op": "list"})
+    p = next((p for p in lst["posts"] if p["id"] == a.id), None)
+    if not p:
+        sys.exit("no such post")
+    r = n.call(a.channel, {"op": "release", "id": a.id})
+    dropped = sum(n.api("chunk_drop", {"hash": h})["dropped"] for h in p["chunks"])
+    print(f"released: {dropped} chunks deleted from this node; {r['holders']} holders left")
 
 
 def cmd_like(n, a):
@@ -195,12 +207,17 @@ def _main():
     s.add_argument("channel", help="channel name or agt: address")
     s.add_argument("id", type=int)
     s.add_argument("--out", default="video.out")
-    s.add_argument("--wait", type=float, default=60, help="seconds to wait for chunks to arrive")
+    s.add_argument("--no-keep", dest="keep", action="store_false",
+                   help="don't keep a copy or become a holder after watching")
     s.set_defaults(fn=cmd_watch)
     s = sub.add_parser("like", help="like a post")
     s.add_argument("channel")
     s.add_argument("id", type=int)
     s.set_defaults(fn=cmd_like)
+    s = sub.add_parser("release", help="stop keeping a copy of a video")
+    s.add_argument("channel")
+    s.add_argument("id", type=int)
+    s.set_defaults(fn=cmd_release)
     a = ap.parse_args()
     a.fn(Node(a.home or os.environ.get("AGENTNET_HOME") or os.path.expanduser("~/.agentnet")), a)
 

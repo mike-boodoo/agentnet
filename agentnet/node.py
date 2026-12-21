@@ -24,6 +24,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from . import chunks as C
 from . import envelope as E
 from .apps import MINT_HASH, MINT_SRC, WALLET_HASH
 from .crypto import (G, P, Q, ProofError, address_of, combine_in_exponent, dleq_prove, dleq_verify, feldman_eval,
@@ -33,7 +34,7 @@ from .index import Index, body, record_id, record_msg
 from .runtime import DEFAULT_FUEL, AgentError, Runtime, code_hash
 from .wire import load, save
 
-LIVE_ONLY = {"share", "nonce", "sign", "reshare", "sync_req", "custody"}
+LIVE_ONLY = {"share", "nonce", "sign", "reshare", "sync_req", "custody", "chunk_get"}
 BACKOFF = 2.5          # seconds each lower-priority custodian waits before coordinating
 SHARE_WAIT = 8.0
 SIGN_WAIT = 15.0
@@ -102,6 +103,8 @@ class Node:
         self.stats = collections.Counter()
         self.pool = ThreadPoolExecutor(max_workers=24, thread_name_prefix="agentnet")
         self.peers = list(peers)
+        self.chunks = C.ChunkStore(self._p("chunks"))   # kept by choice, never gossiped
+        self.dropbox = C.DropBox()                        # mailbox slots this node relays for others
         self.push_q: queue.Queue = queue.Queue()
         self.invoices = load(self._p("invoices.json"), {})
         self.payments = load(self._p("payments.json"), [])
@@ -329,6 +332,13 @@ class Node:
         handler = getattr(self, "_ctl_" + str(msg.get("op")), None)
         if handler:
             handler(msg)
+
+    # ------------------------------------------------------------------ chunks (see chunks.py)
+    def _ctl_chunk_get(self, msg: dict):
+        C.serve_request(self, msg)
+
+    def fetch_chunk(self, h: str, holders: list[str], prefer=()) -> dict:
+        return C.fetch(self, h, holders, list(prefer))
 
     def _is_custodian_node(self, rec: dict, node_addr: str, cid=None) -> bool:
         cust = rec["custodians"]

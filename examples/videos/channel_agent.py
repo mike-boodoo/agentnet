@@ -4,9 +4,13 @@ Because every copy has the same code, every copy has the same code hash in the i
 people find each other: "every agent whose code is sha256:<this file>" is the list of all channels on the
 network. Nobody needs anyone's IP address. See README.md.
 
-The channel holds only metadata (titles, video hashes, likes). The video bytes travel separately as
-content-addressed chunks; see videos.py.
+The channel holds only metadata: titles, video and chunk hashes, likes, and which nodes hold each video
+(its "holders", like a torrent tracker's peer list). The bytes themselves stay on those nodes and are
+fetched from them on demand; see videos.py and agentnet/chunks.py.
 """
+
+
+MAX_HOLDERS = 50   # most recent holders kept per video
 
 
 def handle(state, request, ctx):
@@ -29,13 +33,28 @@ def handle(state, request, ctx):
         if any(p["video"] == video for p in posts):
             raise ValueError("this video is already posted")
         posts.append({"id": len(posts) + 1, "video": video, "chunks": chunks, "size": int(request["size"]),
-                      "title": str(request.get("title", ""))[:200], "at": ctx["now"], "likes": []})
+                      "title": str(request.get("title", ""))[:200], "at": ctx["now"], "likes": [],
+                      "holders": [me]})
         reply = {"id": len(posts)}
 
     elif op == "list":
         reply = {"owner": s["owner"], "title": s.get("title", ""),
-                 "posts": [{k: p[k] for k in ("id", "video", "chunks", "size", "title", "at")} | {"likes": len(p["likes"])}
-                           for p in posts]}
+                 "posts": [{k: p[k] for k in ("id", "video", "chunks", "size", "title", "at", "holders")}
+                           | {"likes": len(p["likes"])} for p in posts]}
+
+    elif op in ("hold", "release"):
+        # A node announces that it now keeps a full copy of a video (or no longer does). The caller is
+        # proven by its signature, so nobody can add or remove someone else.
+        if not me:
+            raise ValueError("holding needs a signed caller")
+        p = next((p for p in posts if p["id"] == request.get("id")), None)
+        if not p:
+            raise ValueError("no such post")
+        if op == "hold" and me not in p["holders"]:
+            p["holders"] = (p["holders"] + [me])[-MAX_HOLDERS:]
+        elif op == "release" and me in p["holders"]:
+            p["holders"].remove(me)
+        reply = {"id": p["id"], "holders": len(p["holders"])}
 
     elif op == "like":
         if not me:

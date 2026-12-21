@@ -87,6 +87,11 @@ recognize it, and only a quorum of them can open it.
 Thresholds must be a majority (2 of 3, 3 of 5), so any two quorums share a custodian and state can't fork.
 A custodian that was offline catches up from signed state when it returns.
 
+**Chunks are kept by choice.** Large data such as videos is split into hash-named chunks that are never
+broadcast. A node keeps a chunk because it uploaded or fetched it. Others fetch it from the node keys that
+hold it: an encrypted request goes through the network, and the chunk comes back through a short-lived
+mailbox on the fetcher's relay (`agentnet/chunks.py`, used by `examples/videos`).
+
 **Custody rotation** uses proactive resharing with Feldman commitments. The old quorum deals new shares of
 the same key to the new set, every new share is checked against public commitments, and the removed node's
 share stops matching anything.

@@ -22,10 +22,23 @@ appears in the other's `feed`.
 **They reach each other by key.** A call to `alice-videos` is encrypted to that channel's key and published
 with no destination. Only the computers holding that channel recognize and answer it, wherever they are.
 
-**Video bytes travel like torrent pieces.** A video is split into 1 MB chunks, each named by its sha256
-hash, and published to the network. Nodes pass them along and check every hash, so nobody can alter a chunk
-on the way. The channel's signed post lists the chunk hashes and the whole file's hash, and `watch` checks
-both before saving.
+**Video bytes stay with whoever chooses to keep them, like torrent seeders.** A video is split into 1 MB
+chunks, each named by its sha256 hash, and stored only on the uploader's node. Nothing is broadcast. The
+channel's signed post lists the chunk hashes, the whole file's hash, and the *holders*: the node keys that
+keep a full copy. It plays the role of a torrent tracker, except it's an agent, and nodes can only add
+or remove themselves, proven by their signature.
+
+**Fetching a chunk, still without IP addresses** (`agentnet/chunks.py`):
+
+1. The viewer's node sends a signed request, encrypted to one holder's key, through the normal network:
+   "send chunk H, encrypted under this one-time key, into mailbox slot S on my relay".
+2. The holder encrypts the chunk and drops it in that slot on the viewer's relay. If it can't reach that
+   relay, it sends the chunk back inside its encrypted reply instead.
+3. The viewer collects the drop, decrypts it and checks the hash. The relay held only ciphertext, for at
+   most two minutes, and deletes it once collected.
+
+After watching, the viewer keeps the copy and is listed as a holder, so the next viewer can fetch from them
+even when the uploader is offline. `watch --no-keep` deletes the copy instead, and `release` stops holding one.
 
 ## Try it
 
@@ -56,29 +69,41 @@ python examples/videos/videos.py watch alice-videos 1 --out sunset.mp4
 python examples/videos/videos.py like alice-videos 1
 ```
 
-Tested on one machine with a relay and two separate nodes: Bob's feed found both channels by code hash,
-he downloaded a 3.5 MB video whose hash matched the original, liking twice counted once, and his attempt
-to post on Alice's channel was refused.
+Tested on one machine with a relay and separate nodes:
+
+- After Alice uploaded a 3.5 MB video, only her node stored it. The relay, Bob and Carol stored nothing.
+- Bob fetched all 4 chunks from Alice through the relay's mailbox and became a holder.
+- With Alice offline, Carol fetched every chunk from Bob. Both copies matched the original hash.
+- With two computers and no relay (pc-a listening, pc-b connecting to it), pc-b fetched through pc-a's
+  mailbox and pc-a fetched through the inline fallback.
+- Liking twice counted once, and Bob's attempt to post on Alice's channel was refused.
 
 ## Edge cases and limits
 
 | Case | What happens | What would fix it |
 | --- | --- | --- |
-| A channel's owner is offline | `feed` shows it as not reachable, even if you already have its videos | Hold the channel on friends' computers too: `start --on alice,bob,carol` (2 of 3) |
+| A channel's owner is offline | With the channel on only the owner's node, `feed` shows it as unreachable | Hold the channel on friends' computers too: `start --on alice,bob,carol` (2 of 3) |
+| The uploader is offline | Viewers fetch from any other holder | Popular videos have more holders, like torrents |
+| A holder is offline | That holder is skipped after one 10-second wait, and the fetch sticks with one that works | |
+| No holder is online | `watch` fails with the holders it tried | Ask friends to keep copies, or run an always-on node that holds your videos |
 | Someone posts on another's channel | Refused: only the owner, proven by their signature, can post | |
 | Liking twice | Counted once per signed caller | |
-| A chunk is altered or corrupt | Its hash fails and `watch` stops | |
+| A chunk is altered or corrupt | Its hash fails, and the fetch moves on to the next holder | |
+| Someone lists themselves as a holder and sends junk | Their data fails the hash check, and the next holder is tried | Drop holders that repeatedly fail |
+| A relay's mailbox fills up | Drops are capped at 64 MB per relay and expire after 2 minutes | |
 | Anyone deploys `channel_agent.py` | It shows up in every feed: discovery is open, so there's no spam filter | Follow lists, or only show channels you or your friends follow |
 | A changed copy of `channel_agent.py` | Different code hash, so it isn't found as a channel | Version the code hash on purpose when the app changes |
 
 **What this is not yet:**
 
-- **Every node stores every video.** Chunks spread to every node and are never pruned, including relays.
-  That's fine for a demo and impossible for TikTok. A real version needs a chunk layer where nodes keep only
-  what they choose (what they watched, what they host) and the index says *which node keys* have a chunk,
-  so a viewer fetches from those, like torrent peers.
-- **Videos are public.** Chunks travel unencrypted, so anyone on the network can read them. Private videos
+- **Videos are public.** Chunks are encrypted in transit, but anyone can fetch them by hash. Private videos
   would be encrypted before chunking, with the key given only to allowed viewers.
+- **One chunk at a time, from one holder.** A real client would fetch several chunks in parallel from
+  different holders, and start playing before the download finishes.
+- **The holder list is capped at the 50 most recent holders per video.**
+- **Every request and reply still passes through every node.** Requests and inline replies travel in
+  envelopes, which reach every node until they expire, though only the intended node can read them.
+  Mailbox drops avoid this for the chunk itself.
 - **One feed for everyone.** There's no ranking or recommendation; `feed` sorts by time.
 - **Python agents aren't sandboxed**, so channels only run on nodes started with `--allow-python`.
 - **Scale:** every node checks every message, which suits hundreds of channels, not millions.

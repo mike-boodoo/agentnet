@@ -80,4 +80,21 @@ check("wasm counter runs and meters fuel", rep == {"n": 3} and fuel > 0)
 spin = open(os.path.join(ROOT, "examples", "spin.wasm"), "rb").read()
 _, rep, fuel = rt.run("wasm", spin, None, {"loops": 10 ** 9}, {}, max_fuel=200_000)
 check("runaway code stops at its fuel limit and is billed for it", rep == {"error": "out of fuel"} and fuel == 200_000)
+from agentnet.chunks import ChunkStore, DropBox, chunk_hash  # noqa: E402
+import tempfile  # noqa: E402
+
+cs = ChunkStore(tempfile.mkdtemp())
+h = cs.put(b"video bytes")
+check("a stored chunk comes back under its hash", cs.get(h) == b"video bytes" and h == chunk_hash(b"video bytes"))
+with open(cs._f(h), "wb") as f:
+    f.write(b"tampered")
+check("a chunk altered on disk is not served", cs.get(h) is None)
+db = DropBox()
+db.put("a" * 32, b"sealed")
+try:
+    db.put("a" * 32, b"other")
+    check("a filled mailbox slot cannot be overwritten", False)
+except ValueError:
+    check("a filled mailbox slot cannot be overwritten", True)
+check("a drop is read once, then gone", db.take("a" * 32) == b"sealed" and db.take("a" * 32) is None)
 print("all core checks passed")
