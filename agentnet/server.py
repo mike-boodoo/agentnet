@@ -206,6 +206,8 @@ def api(node: Node, method: str, path: str, q: dict, b: dict):
         return {h: node.chunks.has(h) for h in b["hashes"]}
     if path == "chunk_fetch":
         return node.fetch_chunk(b["hash"], list(b["holders"]), b.get("prefer") or [])
+    if path == "chunk_fetch_many":
+        return node.fetch_chunks(list(b["hashes"]), list(b["holders"]), int(b.get("parallel", 4)))
     if path == "chunk_drop":
         return {"dropped": node.chunks.drop(b["hash"])}
     if path == "chunk_stats":

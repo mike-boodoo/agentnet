@@ -137,13 +137,16 @@ def cmd_watch(n, a):
     if not p:
         sys.exit("no such post")
     had = n.have(p["chunks"])
-    holders, prefer = list(p["holders"]), []
-    for i, h in enumerate(p["chunks"], 1):
-        if not had[h]:
-            r = n.api("chunk_fetch", {"hash": h, "holders": holders, "prefer": prefer}, timeout=300)
-            holders = [x for x in holders if x not in r["silent"]] or list(p["holders"])  # skip holders that are offline
-            prefer = [r["holder"]]                                                       # stay with one that works
-            print(f"  chunk {i}/{len(p['chunks'])} from {r['from']} ({'relay mailbox' if r.get('via') != 'inline' else 'inline reply'})")
+    if not all(had.values()):
+        r = n.api("chunk_fetch_many", {"hashes": p["chunks"], "holders": p["holders"], "parallel": a.parallel},
+                  timeout=600)
+        mb = r["bytes"] / 1e6
+        print(f"  fetched {r['fetched']} chunks ({mb:.1f} MB) in {r['seconds']} s, {a.parallel} at a time"
+              + (f", {r['local']} already here" if r["local"] else ""))
+        for who, k in sorted(r["by_holder"].items(), key=lambda x: -x[1]):
+            print(f"    {k} from {who}")
+        if r["silent"]:
+            print(f"    skipped (not answering): {', '.join(r['silent'])}")
     parts = {h: n.api("chunk_get", {"hash": h})["data"] for h in p["chunks"]}
     if any(code_hash(c) != h for h, c in parts.items()):
         sys.exit("a stored chunk is corrupt")
@@ -207,6 +210,7 @@ def _main():
     s.add_argument("channel", help="channel name or agt: address")
     s.add_argument("id", type=int)
     s.add_argument("--out", default="video.out")
+    s.add_argument("--parallel", type=int, default=4, help="chunks to fetch at once (default 4)")
     s.add_argument("--no-keep", dest="keep", action="store_false",
                    help="don't keep a copy or become a holder after watching")
     s.set_defaults(fn=cmd_watch)

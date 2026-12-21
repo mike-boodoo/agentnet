@@ -340,6 +340,9 @@ class Node:
     def fetch_chunk(self, h: str, holders: list[str], prefer=()) -> dict:
         return C.fetch(self, h, holders, list(prefer))
 
+    def fetch_chunks(self, hashes: list[str], holders: list[str], parallel=C.PARALLEL) -> dict:
+        return C.fetch_many(self, hashes, holders, parallel)
+
     def _is_custodian_node(self, rec: dict, node_addr: str, cid=None) -> bool:
         cust = rec["custodians"]
         return node_addr in cust.values() if cid is None else cust.get(str(cid)) == node_addr

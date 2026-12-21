@@ -195,3 +195,57 @@ def fetch(node, h: str, holders: list[str], prefer: list[str] = (), timeout_each
                 "via": "inline" if "inline" in r else r["drop"], "bytes": len(data)}
     raise ProofError(f"could not fetch {h[:20]}… from {len(holders)} holder(s)"
                      + (": " + "; ".join(errors) if errors else ""))
+
+
+PARALLEL = 4                         # chunks fetched at once by fetch_many
+
+
+def fetch_many(node, hashes: list[str], holders: list[str], parallel: int = PARALLEL) -> dict:
+    """Fetch several chunks at once, spread across holders.
+
+    Up to `parallel` chunks are in flight together. Each is first asked of a different holder in turn
+    (round robin), so a video with several holders downloads from all of them. A holder that doesn't
+    answer is dropped for the remaining chunks; a chunk whose first holder fails falls back to the others
+    through `fetch`. Raises ProofError naming every chunk that could not be fetched."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    t0 = time.time()
+    order = [h for h in dict.fromkeys(hashes)]
+    for h in order:
+        _hex_of(h)
+    missing = [h for h in order if not node.chunks.has(h)]
+    live = [a for a in dict.fromkeys(holders) if a != node.addr and node.index.head(a)]
+    random.shuffle(live)
+    lock, silent, results, failed = threading.Lock(), set(), {}, {}
+    turn = [0]
+
+    def one(h):
+        with lock:
+            pool = [a for a in live if a not in silent] or list(live)
+            first = pool[turn[0] % len(pool)] if pool else None
+            turn[0] += 1
+        try:
+            r = fetch(node, h, pool, prefer=[first] if first else [])
+        except ProofError as e:
+            with lock:
+                failed[h] = str(e)
+            return
+        with lock:
+            silent.update(r["silent"])
+            results[h] = r
+
+    if missing:
+        with ThreadPoolExecutor(max_workers=max(1, min(int(parallel), len(missing), 16)),
+                                thread_name_prefix="chunk-fetch") as ex:
+            list(ex.map(one, missing))
+    if failed:
+        raise ProofError(f"could not fetch {len(failed)} of {len(missing)} chunk(s): "
+                         + "; ".join(f"{h[:16]}…: {e}" for h, e in list(failed.items())[:3]))
+    by_holder: dict[str, int] = {}
+    for r in results.values():
+        by_holder[r["from"]] = by_holder.get(r["from"], 0) + 1
+    return {"fetched": len(results), "local": len(order) - len(missing), "by_holder": by_holder,
+            "silent": [node._name(a) for a in silent], "seconds": round(time.time() - t0, 2),
+            "bytes": sum(r["bytes"] for r in results.values()),
+            "chunks": {h: {"from": r["from"], "via": "inline" if r["via"] == "inline" else "mailbox"}
+                       for h, r in results.items()}}

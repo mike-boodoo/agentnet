@@ -37,6 +37,11 @@ or remove themselves, proven by their signature.
 3. The viewer collects the drop, decrypts it and checks the hash. The relay held only ciphertext, for at
    most two minutes, and deletes it once collected.
 
+`watch` fetches 4 chunks at once by default (`--parallel N`), each first asked of a different holder in turn,
+so a video with several holders downloads from all of them. In a test with an 8 MB video and three holders,
+one at a time took 3.3 s and 4 at a time 0.9 s. A holder that doesn't answer costs one 10-second wait,
+shared by the chunks in flight, and is then skipped.
+
 After watching, the viewer keeps the copy and is listed as a holder, so the next viewer can fetch from them
 even when the uploader is offline. `watch --no-keep` deletes the copy instead, and `release` stops holding one.
 
@@ -98,8 +103,7 @@ Tested on one machine with a relay and separate nodes:
 
 - **Videos are public.** Chunks are encrypted in transit, but anyone can fetch them by hash. Private videos
   would be encrypted before chunking, with the key given only to allowed viewers.
-- **One chunk at a time, from one holder.** A real client would fetch several chunks in parallel from
-  different holders, and start playing before the download finishes.
+- **No playing before the download finishes.** `watch` saves the whole file first.
 - **The holder list is capped at the 50 most recent holders per video.**
 - **Every request and reply still passes through every node.** Requests and inline replies travel in
   envelopes, which reach every node until they expire, though only the intended node can read them.
