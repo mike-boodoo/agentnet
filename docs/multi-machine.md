@@ -41,39 +41,35 @@ Write down the `agt:…` address that `init` prints and share it with the team; 
 
 ## 3. The relay
 
-On a small VM with a DNS name, here called `relay.example.com`:
+On a small Debian 12 or Ubuntu 22.04+ VM with a DNS name, here `relay.example.com`:
+
+1. Point the name's DNS record at the VM and open ports 80 and 443 (Caddy needs 80 to get its certificate).
+2. Copy this repository onto the VM (`git clone`, or `scp -r` if the repository is private).
+3. From inside the checkout, run:
 
 ```bash
-agentnet --home ~/.agentnet init --name relay1
+sudo ./deploy/relay/setup.sh relay.example.com
 ```
 
-Run the node on localhost only:
+The script (`deploy/relay/setup.sh`) installs Python and Caddy, creates an `agentnet` system user, installs
+agentnet into `/opt/agentnet`, creates the relay's identity in `/var/lib/agentnet/node` (owner-only), and
+starts two services: `agentnet-relay`, which listens on localhost only, and Caddy, which serves it over HTTPS.
+Re-running the script keeps the existing identity.
+
+Caddy exposes only `/net/*`. Node-to-node traffic is already signed and encrypted, but TLS also hides who is
+talking to the relay. Keeping `/api/*` and the UI off the internet means the relay's control token never
+leaves the machine: both return 404 from outside.
+
+Check it from any machine; you should get JSON back:
 
 ```bash
-agentnet --home ~/.agentnet serve --port 7101 --quiet
+curl "https://relay.example.com/net/pull?since=0"
 ```
 
-Put HTTPS in front of it and expose only the network endpoints. Node-to-node traffic is already signed and
-encrypted, but TLS also hides who is talking to the relay, and keeping `/api/*` and the UI off the internet
-means the relay's control token never travels in the clear. With Caddy, `/etc/caddy/Caddyfile`:
-
-```
-relay.example.com {
-	handle /net/* {
-		reverse_proxy 127.0.0.1:7101
-	}
-	respond 404
-}
-```
-
-Open ports 80 and 443 only (Caddy needs 80 to obtain its certificate). Don't use `--host 0.0.0.0` on any node
-that has Caddy in front of it.
-
-**A second relay (optional).** Run another relay on another VM, peered with the first, and give every node
-both relays:
+**A second relay (optional).** On another VM, peered with the first:
 
 ```bash
-agentnet --home ~/.agentnet serve --port 7101 --peer https://relay.example.com --quiet
+sudo ./deploy/relay/setup.sh relay2.example.com --name relay2 --peer https://relay.example.com
 ```
 
 Every node then gets `--peer https://relay.example.com --peer https://relay2.example.com`. We checked
