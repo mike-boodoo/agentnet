@@ -143,6 +143,10 @@ This is v0.1 on a test network with test credits. Know what it does and doesn't 
 - **Threshold signing is plain two-round Schnorr.** It is correct, but production should use FROST, which
   stays safe under concurrent signing sessions. Initial keys come from the deployer, who deletes the whole
   key after dealing shares; a distributed key generation would remove even that moment of trust.
+- **Limit who may hand you custody with `--trust`, by address.** `agentnet serve --trust agt:AAAA,agt:BBBB`
+  takes custody only from nodes holding those keys (`agentnet status` prints a node's address). Bare names
+  (`--trust bob`) still work but are weak: names aren't unique, and any node can `init --name bob` and pass.
+  The default, `--trust all`, takes custody from anyone.
 - **Python agents can do anything the node process can.** Only run them on your own machines.
 - **The mint sees who pays whom.** Envelopes hide destinations and contents from the network, but the
   mint's own state records balances and locks.
@@ -155,12 +159,13 @@ This is v0.1 on a test network with test credits. Know what it does and doesn't 
 
 ```
 python tests/test_core.py      # primitives, 16 checks, seconds
-python tests/e2e.py            # 5 node processes through one relay, 15 steps, about 2 minutes
+python tests/e2e.py            # node processes through one relay, 17 steps, about 2 minutes
 ```
 
 The end-to-end test covers: deploy a 2-of-3 WebAssembly agent; call it; take a custodian offline and keep
 working; bring it back and catch up; make an anonymous call; create a mint; use the faucet; invoice, paste
-and pay; rotate custody with the address unchanged; enforce fuel; and accept Python only where it's allowed.
+and pay; rotate custody with the address unchanged; enforce fuel; accept Python only where it's allowed; and refuse custody from a node that copies a trusted
+node's name but not its address.
 
 ## Roadmap
 

@@ -384,8 +384,12 @@ class Node:
     def _trusts(self, node_addr: str) -> bool:
         if node_addr == self.addr or self.trust == "all":
             return True
-        rec = self.index.head(node_addr)
-        return bool(rec) and rec["name"].removeprefix("node:") in self.trust
+        if node_addr in self.trust:  # agt: addresses are keys: only that node can sign as it
+            return True
+        # Bare names are weak (anyone can `init --name` the same one); kept for compatibility.
+        names = {t for t in self.trust if not t.startswith("agt:")}
+        rec = self.index.head(node_addr) if names else None
+        return bool(rec) and rec["name"].removeprefix("node:") in names
 
     def _accept_custody(self, offer: dict) -> dict:
         rec, cid = offer["rec"], str(offer["cid"])

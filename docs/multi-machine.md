@@ -109,8 +109,11 @@ WantedBy=multi-user.target
 sudo systemctl enable --now agentnet
 ```
 
-**About `--trust`.** It limits which nodes may hand this node custody, but in v0.1 it matches node *names*,
-which anyone can claim. On a relay only your team uses it helps; on an open network it is not protection.
+**About `--trust`.** It limits which nodes may hand this node custody. Give it the `agt:` addresses you
+wrote down in section 2, e.g. add `--trust agt:AAAA,agt:BBBB` to the `serve` line (and to `ExecStart`).
+An address is a key, so only that node can match it. Bare names (`--trust bob`) are still accepted for
+compatibility but are weak: anyone can create a node called `bob` and pass the check, and `serve` warns
+when you use one.
 
 ## 5. User nodes and the UI
 
@@ -174,4 +177,4 @@ deploy a fresh agent: rotation doesn't protect against collusion with an old sha
 - Test credits only; the mint is not real money.
 - Every node keeps the whole index and scans every message: fine for hundreds of agents, not millions.
 - Threshold signing is plain two-round Schnorr, not FROST, and the deployer briefly holds each agent's full key.
-- `--trust` matches names (section 4).
+- `--trust` is only as strong as its entries: use `agt:` addresses, not names (section 4).

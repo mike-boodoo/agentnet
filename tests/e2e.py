@@ -4,6 +4,7 @@ relay   - a node with no peers, reachable by everyone (the only "server", and it
 alice   - pays, calls agents
 bob     - deploys a counter agent, sells something
 carol, dave - custodians
+erin    - joins at the end, trusting only bob's address; "fakebob" copies bob's name and is refused
 """
 import json, os, shutil, signal, subprocess, sys, time
 
@@ -22,9 +23,9 @@ def an(name, *args, check=True, inp=None):
     return (r.stdout + r.stderr).strip()
 
 
-def start(name):
+def start(name, *more):
     peers = [] if name == "relay" else ["--peer", f"http://127.0.0.1:{NODES['relay']}"]
-    extra = ["--allow-python"] if name == "alice" else []
+    extra = (["--allow-python"] if name == "alice" else []) + list(more)
     log = open(f"{BASE}/{name}.log", "a")
     procs[name] = subprocess.Popen([sys.executable, "-m", "agentnet", "--home", f"{BASE}/{name}", "serve",
                                     "--port", str(NODES[name]), *peers, *extra], cwd=ROOT, stdout=log, stderr=log)
@@ -118,6 +119,21 @@ try:
     refused = an("bob", "deploy", f"{ROOT}/examples/notes.py", "--name", "notes2", "--on", "carol", check=False)
     assert "Python" in refused, refused
     step("carol refuses Python custody: it is not sandboxed", refused)
+
+    bob_addr = an("bob", "status").split()[1]
+    assert bob_addr.startswith("agt:"), bob_addr
+    NODES.update(erin=7106, fakebob=7107)
+    an("erin", "init", "--name", "erin")
+    an("fakebob", "init", "--name", "bob")
+    start("erin", "--trust", bob_addr)
+    start("fakebob")
+    wait_for(lambda: sum(l.startswith("node:bob ") for l in an("erin", "agents").splitlines()) == 2 and "node:erin" in an("bob", "agents")
+             and "node:erin" in an("fakebob", "agents"), "erin and fakebob records to spread")
+    out = an("bob", "deploy", f"{ROOT}/examples/counter.wasm", "--name", "counter2", "--on", "erin")
+    step("erin trusts only bob's agt: address; bob deploys onto erin", out)
+    refused = an("fakebob", "deploy", f"{ROOT}/examples/counter.wasm", "--name", "counter3", "--on", "erin", check=False)
+    assert "custody refused" in refused and "does not take custody" in refused, refused
+    step("a second node named bob is refused: erin matches the address, not the name", refused)
 
     print(f"\nALL {ok_count} STEPS PASSED")
 finally:

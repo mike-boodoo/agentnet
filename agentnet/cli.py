@@ -51,7 +51,10 @@ def cmd_init(a):
 
 def cmd_serve(a):
     from .server import serve
-    trust = "all" if a.trust == "all" else set(a.trust.split(","))
+    trust = "all" if a.trust == "all" else {t.strip() for t in a.trust.split(",") if t.strip()}
+    if trust != "all" and any(not t.startswith("agt:") for t in trust):
+        print("warning: --trust by name is weak: any node can take the same name. Use agt: addresses.",
+              file=sys.stderr)
     serve(home_of(a), a.host, a.port, a.peer or [], trust, a.allow_python, quiet=a.quiet)
 
 
@@ -172,7 +175,8 @@ def main(argv=None):
     s.add_argument("--port", type=int, default=7070)
     s.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to relay for others")
     s.add_argument("--peer", action="append", help="URL of a reachable node (repeatable)")
-    s.add_argument("--trust", default="all", help="'all' or comma-separated node names you take custody from")
+    s.add_argument("--trust", default="all", help="'all', or comma-separated agt: addresses of the nodes you take custody from "
+                   "(bare node names also work but are weak: anyone can claim a name)")
     s.add_argument("--allow-python", action="store_true", help="run Python agents (not sandboxed)")
     s.add_argument("--quiet", action="store_true")
     p("status", cmd_status, "show this node")
