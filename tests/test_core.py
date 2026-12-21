@@ -109,4 +109,36 @@ bad = W.build("python", "def handle(state, request, ctx)\n    pass\n")
 check("a syntax error is reported with its line", not bad["ok"] and bad["diagnostics"][0]["line"] == 1)
 check("using the clock is flagged as nondeterministic",
       any("time" in d["message"] for d in W.build("python", "import time\ndef handle(s, r, c):\n    pass\n")["diagnostics"]))
+from agentnet.chunks import Market  # noqa: E402
+
+
+class _FakeNode:
+    def __init__(self):
+        self.home = tempfile.mkdtemp()
+
+    def _p(self, *parts):
+        return os.path.join(self.home, *parts)
+
+    def _name(self, a):
+        return a
+
+
+mk = Market(_FakeNode())
+check("a holder serves free until it sets a price", mk.quote() == 0)
+mk.set_price(2, surge_every=3)
+for i in range(3):
+    mk.offer(f"p{i}", b"k" * 32, "sha256:" + "0" * 64, mk.quote(), "viewer", "mint")
+check("the price rises with chunks sold in the last minute", mk.quote() == 4)
+check("only the viewer it was offered to can redeem an offer", mk.take("p0", "someone else") is None
+      and mk.take("p0", "viewer")["price"] == 2)
+
+from agentnet.node import Node  # noqa: E402
+
+nd = Node.__new__(Node)
+import threading as _th  # noqa: E402
+nd.sign_lock, nd.addr = _th.Lock(), "me"
+ent = {}
+check("a custodian claims a step for one coordinator", nd._claim_step(ent, 5, "coord-a"))
+check("and refuses a second coordinator at the same step", not nd._claim_step(ent, 5, "coord-b"))
+check("but moves on to the next step", nd._claim_step(ent, 6, "coord-b"))
 print("all core checks passed")

@@ -19,6 +19,7 @@ from __future__ import annotations
 import collections
 import os
 import queue
+import random
 import secrets
 import threading
 import time
@@ -34,12 +35,16 @@ from .index import Index, body, record_id, record_msg
 from .runtime import DEFAULT_FUEL, AgentError, Runtime, code_hash
 from .wire import dumps, load, save
 
-LIVE_ONLY = {"share", "nonce", "sign", "reshare", "sync_req", "custody", "chunk_get", "chan"}
+LIVE_ONLY = {"share", "nonce", "sign", "reshare", "sync_req", "custody", "chunk_get", "chan", "chunk_paid", "abort"}
 BACKOFF = 2.5          # seconds each lower-priority custodian waits before coordinating
 SHARE_WAIT = 8.0
 SIGN_WAIT = 15.0
 CLOCK_SKEW = 120
 MAX_FUEL = 500_000_000
+
+
+class Retry(Exception):
+    """A co-signer was behind and has been sent the newest state: try the session again."""
 
 
 class Behind(Exception):
@@ -80,6 +85,8 @@ class Node:
         self.runtime = Runtime(allow_python)
         self._log = log
         self.lock = threading.RLock()
+        self.sign_lock = threading.Lock()   # makes "claim this step, then sign" atomic per node
+        self.agent_activity: dict[str, tuple] = {}   # agent -> (coordinator seen, when)
         self.index = Index()
         self.items: dict[str, tuple[int, dict]] = {}
         self.order: list[str] = []
@@ -105,6 +112,7 @@ class Node:
         self.peers = list(peers)
         self.chunks = C.ChunkStore(self._p("chunks"))   # kept by choice, never gossiped
         self.dropbox = C.DropBox()                        # mailbox slots this node relays for others
+        self.market = C.Market(self)                      # this node's chunk prices and sales
         self.rooms: dict[str, collections.deque] = {}     # live channels: topic -> recent messages
         self.room_cv = threading.Condition()
         self.room_seq = 0
@@ -340,11 +348,16 @@ class Node:
     def _ctl_chunk_get(self, msg: dict):
         C.serve_request(self, msg)
 
-    def fetch_chunk(self, h: str, holders: list[str], prefer=()) -> dict:
-        return C.fetch(self, h, holders, list(prefer))
+    def _ctl_chunk_paid(self, msg: dict):
+        # Settling makes agent calls that wait on other custodians: keep it off the pool those custodians'
+        # own messages run on, so a busy holder that is also a mint custodian can't starve the mint.
+        self.market.pool.submit(self._guard, C.serve_paid, self, msg)
 
-    def fetch_chunks(self, hashes: list[str], holders: list[str], parallel=C.PARALLEL) -> dict:
-        return C.fetch_many(self, hashes, holders, parallel)
+    def fetch_chunk(self, h: str, holders: list[str], prefer=(), pay=None) -> dict:
+        return C.fetch(self, h, holders, list(prefer), pay=pay)
+
+    def fetch_chunks(self, hashes: list[str], holders: list[str], parallel=C.PARALLEL, pay=None) -> dict:
+        return C.fetch_many(self, hashes, holders, parallel, pay=pay)
 
     # ------------------------------------------------------------------ live channels ("sockets")
     # Signed messages between nodes, carried like every other control message: encrypted to each
@@ -561,7 +574,9 @@ class Node:
 
     # ------------------------------------------------------------------ coordinating a call to a held agent
     def _priority(self, rec, env_id) -> list[str]:
-        return sorted(rec["custodians"], key=lambda c: hhex("prio", env_id, c))
+        """Who coordinates: the same leader for every call to an agent (its lowest custodian id), so calls are
+        handled one after another instead of racing. The others are backups, in order."""
+        return sorted(rec["custodians"], key=int)
 
     def _coordinate(self, addr: str, env: dict):
         rec, ent = self.index.head(addr), self.custody.get(addr)
@@ -569,24 +584,39 @@ class Node:
             return
         pos = self._priority(rec, env["id"]).index(ent["cid"])
         if pos:
+            # A backup waits while the call is unhandled and some other coordinator is visibly working on
+            # this agent (it asked us for shares or nonces recently); it steps in only when that goes quiet.
             time.sleep(pos * BACKOFF)
-        for attempt in range(3):
+            limit = time.time() + 60
+            while time.time() < limit and env["id"] not in (self.custody.get(addr) or {}).get("envs", ()):
+                who, seen = self.agent_activity.get(addr, (None, 0))
+                if who == self.addr or time.time() - seen > BACKOFF * pos + 2:
+                    break
+                time.sleep(0.4)
+        attempt, deadline = 0, time.time() + 75
+        while attempt < 6 and time.time() < deadline:
             with self.agent_locks[addr]:
                 ent = self.custody.get(addr)
                 if not ent or env["id"] in ent["envs"]:
                     return
                 holder = self.busy.get(env["id"])
-                if holder and holder[0] != self.addr and time.time() - holder[1] < 30:
-                    return  # a co-custodian is already coordinating this envelope
-                try:
-                    return self._session(addr, env)
-                except Behind as b:
-                    self._sync_from(addr, b.node)
-                except (ProofError, AgentError, TimeoutError) as e:
-                    self.event("call", f"{rec['name']}: attempt {attempt + 1} failed: {e}")
-                    if "quorum" not in str(e):
-                        return
-            time.sleep(1.0 + attempt)
+                if not (holder and holder[0] != self.addr and time.time() - holder[1] < 30):
+                    attempt += 1
+                    try:
+                        return self._session(addr, env)
+                    except Behind as b:
+                        self._release_step(addr, env["id"])
+                        self._sync_from(addr, b.node)
+                    except Retry as e:
+                        self._release_step(addr, env["id"])
+                        self.event("call", f"{rec['name']}: attempt {attempt}: {e}")
+                    except (ProofError, AgentError, TimeoutError) as e:
+                        self._release_step(addr, env["id"])
+                        self.event("call", f"{rec['name']}: attempt {attempt} failed: {e}")
+                        if "quorum" not in str(e):
+                            return
+                # else: a co-custodian is coordinating this envelope; wait, and take over if it gives up
+            time.sleep(random.uniform(0.3, 1.5) * (attempt + 1))   # random, so racing coordinators spread out
 
     def _session(self, addr: str, env: dict):
         rec, ent = self.index.head(addr), self.custody[addr]
@@ -646,6 +676,8 @@ class Node:
             Ragg = Ragg * v % P
         c = schnorr_challenge(rec["X"], Ragg, msg)
         qids = sorted(int(q) for q in quorum)
+        if not read_only and not self._claim_step(ent, T["seq"], self.addr):
+            raise Retry("this node already co-signed another transition at this step")
         s = partial_sign(k, ent["share"], c, lagrange(int(me), qids))
         if t > 1:
             members = [rec["custodians"][q] for q in quorum if q != me]
@@ -656,6 +688,15 @@ class Node:
                     continue
                 r = resp.get(rec["custodians"][q])
                 if not r or not r.get("ok"):
+                    # Another session may have committed in between. Whoever is behind catches up, then retry.
+                    their = (r or {}).get("seq")
+                    if isinstance(their, int) and their > my_seq:
+                        raise Behind(rec["custodians"][q])
+                    if isinstance(their, int) and their < my_seq:
+                        self._push_snapshot(addr, rec["custodians"][q])
+                        raise Retry(f"custodian {q} was behind (seq {their} < {my_seq}) and was sent the newest state")
+                    if "already co-signed" in str((r or {}).get("why", "")):
+                        raise Retry(f"custodian {q} already co-signed another transition at this step")
                     raise ProofError(f"custodian {q} did not co-sign: {(r or {}).get('why', 'no answer')}")
                 if not partial_verify(r["s"], nonces[q], rec["verif"][q], c, lagrange(int(q), qids)):
                     raise ProofError(f"custodian {q} sent an invalid partial signature")
@@ -710,6 +751,46 @@ class Node:
                 ent["envs"] = (ent["envs"] + [env_id])[-500:]
         self._save_custody(addr)
 
+    # ---- one signature per step
+    # A custodian signs at most one state-changing transition for each step (seq) of an agent, whether it
+    # coordinates or co-signs, until that transition is committed or 30 seconds pass. Two coordinators
+    # racing for the same step can then never both collect a quorum: any two quorums share a custodian.
+    def _claim_step(self, ent, seq: int, coord: str) -> bool:
+        with self.sign_lock:
+            p = ent.get("pending")
+            if p and p["seq"] >= seq and p["coord"] != coord and time.time() - p["ts"] < 30:
+                return False
+            ent["pending"] = {"seq": seq, "ts": time.time(), "coord": coord}
+            return True
+
+    def _release_step(self, addr, env_id=None):
+        """Give up coordinating: drop this node's own claim, and tell the co-custodians to drop the claims
+        and the 'busy with this envelope' marks they hold for this node, so another coordinator can go on.
+        The aborted transition was never fully signed, so releasing its claims can't fork the state."""
+        ent, rec = self.custody.get(addr), self.index.head(addr)
+        if ent:
+            with self.sign_lock:
+                if (ent.get("pending") or {}).get("coord") == self.addr:
+                    ent.pop("pending", None)
+        if env_id and self.busy.get(env_id, (None,))[0] == self.addr:
+            self.busy.pop(env_id, None)
+        for a in (rec["custodians"].values() if rec else []):
+            if a != self.addr:
+                try:
+                    self.send_node(a, {"type": "ctl", "op": "abort", "agent": addr, "env": env_id}, ttl=30)
+                except ProofError:
+                    pass
+
+    def _ctl_abort(self, msg):
+        ent = self.custody.get(msg.get("agent"))
+        if ent:
+            with self.sign_lock:
+                if (ent.get("pending") or {}).get("coord") == msg["sender"]:
+                    ent.pop("pending", None)
+        env_id = msg.get("env")
+        if env_id and self.busy.get(env_id, (None,))[0] == msg["sender"]:
+            self.busy.pop(env_id, None)
+
     # ---- co-custodian side
     def _pending_block(self, addr, ent) -> str | None:
         p = ent.get("pending")
@@ -726,6 +807,7 @@ class Node:
         rec, ent = self.index.head(addr), self.custody.get(addr)
         if not rec or not ent or not self._is_custodian_node(rec, msg["sender"], msg["coord"]):
             return self.respond(msg, ok=False, why="not a custodian pair")
+        self.agent_activity[addr] = (msg["sender"], time.time())
         blocked = self._pending_block(addr, ent)
         if blocked:
             return self.respond(msg, ok=False, why=blocked)
@@ -746,6 +828,7 @@ class Node:
         rec, ent = self.index.head(addr), self.custody.get(addr)
         if not rec or not ent or not self._is_custodian_node(rec, msg["sender"]):
             return self.respond(msg, ok=False, why="not a custodian pair")
+        self.agent_activity[addr] = (msg["sender"], time.time())
         blocked = self._pending_block(addr, ent)
         if blocked:
             return self.respond(msg, ok=False, why=blocked)
@@ -772,12 +855,13 @@ class Node:
             c = schnorr_challenge(rec["X"], Ragg, m)
             if int(ent["cid"]) not in msg["quorum"] or msg["nonces"].get(ent["cid"]) != gpow(G, st["k"]):
                 raise ProofError("this custodian's nonce is not in the proposal")
-            s = partial_sign(st["k"], ent["share"], c, lagrange(int(ent["cid"]), msg["quorum"]))
             if msg["purpose"] == "call" and not msg["T"].get("read"):
-                ent["pending"] = {"seq": msg["T"]["seq"], "ts": time.time(), "coord": msg["sender"]}
+                if not self._claim_step(ent, msg["T"]["seq"], msg["sender"]):
+                    raise ProofError("already co-signed another transition at this step")
+            s = partial_sign(st["k"], ent["share"], c, lagrange(int(ent["cid"]), msg["quorum"]))
         except (ProofError, AgentError, KeyError, ValueError) as e:
             self.event("security", f"{rec['name'] if rec else addr}: refused to co-sign: {e}")
-            return self.respond(msg, ok=False, why=str(e))
+            return self.respond(msg, ok=False, why=str(e), seq=ent["head"]["seq"] if ent["head"] else 0)
         self.respond(msg, ok=True, s=s)
 
     def _check_call_proposal(self, rec, ent, msg):

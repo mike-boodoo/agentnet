@@ -79,7 +79,11 @@ checked against it before you pay.
 Every node checks a 2-byte view tag against the detection keys it holds; only the agent's custodians
 recognize it, and only a quorum of them can open it.
 
-**Joint execution.** The first custodian to see a call (ties broken by a per-envelope order) coordinates:
+**Joint execution.** Each agent has a fixed leader, its custodian with the lowest id, which coordinates
+every call. The others are backups: if the leader goes quiet, the next one steps in. A custodian co-signs
+at most one transition per state step, so two coordinators racing on the same step can't both win; the
+loser aborts and retries on the new state (`tests/concurrency.py` sends 20 calls at once and checks every
+answer is distinct and every replica ends on the same step).
 
 1. Co-custodians send decryption shares, each with a Chaum-Pedersen proof that it is honest, plus signing nonces.
 2. The coordinator opens the call and runs the code.
@@ -95,6 +99,11 @@ A custodian that was offline catches up from signed state when it returns.
 broadcast. A node keeps a chunk because it uploaded or fetched it. Others fetch it from the node keys that
 hold it: an encrypted request goes through the network, and the chunk comes back through a short-lived
 mailbox on the fetcher's relay (`agentnet/chunks.py`, used by `examples/videos`).
+
+**Holders can charge per chunk.** A holder that sets a price sends the chunk encrypted under a fresh key
+and the key's hash. The viewer locks payment at the mint against that hash; the holder collects it by
+revealing the key, which is what the viewer needs. Price rises with the holder's recent load, and viewers
+set a maximum, so busy holders shed viewers to cheaper ones and get paid more while they're busy.
 
 **Custody rotation** uses proactive resharing with Feldman commitments. The old quorum deals new shares of
 the same key to the new set, every new share is checked against public commitments, and the removed node's

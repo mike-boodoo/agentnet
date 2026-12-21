@@ -83,7 +83,42 @@ Tested on one machine with a relay and separate nodes:
   mailbox and pc-a fetched through the inline fallback.
 - Liking twice counted once, and Bob's attempt to post on Alice's channel was refused.
 
-## Edge cases and limits
+## Paying holders per chunk
+
+Any holder can charge for the chunks it serves. On Alice's computer:
+
+```bash
+python examples/videos/videos.py price 2 --surge-every 3
+```
+
+That charges 2 cents per chunk, plus 2 cents for every 3 chunks served in the last minute. `price` with no
+arguments shows the current price, load, chunks sold and earnings. Viewers say what they'll pay:
+
+```bash
+python examples/videos/videos.py watch alice-videos 1 --out sunset.mp4 --max-price 5
+```
+
+The default `--max-price 0` only uses free holders. How one chunk is paid:
+
+1. The viewer asks a holder for the chunk and says which mint it pays with and its maximum price.
+2. The holder quotes its price. If that's over the maximum, it refuses and the viewer tries the next holder.
+3. Otherwise the holder sends the chunk encrypted under a fresh key K, with sha256(K) and the price.
+4. The viewer locks the price at the mint, payable to the holder against sha256(K).
+5. The holder checks the lock at the mint and collects it by revealing K. The viewer gets K from the
+   holder, or reads it from the mint's settled lock, and decrypts the chunk.
+
+Nobody has to trust the other: the holder isn't paid without revealing K, and K is only revealed to
+collect. If the holder never collects, the viewer's lock refunds after 10 minutes.
+
+Tested on one machine with a relay, three holders (alice, bob, carol, each `price 1 --surge-every 2`),
+a 2-of-3 mint and two viewers, on a 6-chunk video:
+
+- dave with `--max-price 5` fetched 2 chunks from each holder for 12 cents (alice 6, bob 4, carol 2) in
+  27 seconds. The copy matched.
+- erin with `--max-price 2` skipped alice, whose price had surged above 2, and paid bob 8 and carol 4
+  cents in 54 seconds.
+- Balances afterwards: alice 6, bob 12, carol 6 cents earned; dave and erin each 12 cents down.
+
 
 | Case | What happens | What would fix it |
 | --- | --- | --- |
@@ -97,6 +132,9 @@ Tested on one machine with a relay and separate nodes:
 | Someone lists themselves as a holder and sends junk | Their data fails the hash check, and the next holder is tried | Drop holders that repeatedly fail |
 | A relay's mailbox fills up | Drops are capped at 64 MB per relay and expire after 2 minutes | |
 | Anyone deploys `channel_agent.py` | It shows up in every feed: discovery is open, so there's no spam filter | Follow lists, or only show channels you or your friends follow |
+| A holder's price is over your maximum | It refuses, and the next holder is tried; with none in range, `watch` fails | Raise `--max-price` |
+| A paying holder never collects | Your lock refunds after 10 minutes | |
+| A paid holder sends junk | You've paid for that one chunk; the hash fails and that holder is skipped | Drop holders that fail |
 | A changed copy of `channel_agent.py` | Different code hash, so it isn't found as a channel | Version the code hash on purpose when the app changes |
 
 **What this is not yet:**
@@ -109,5 +147,9 @@ Tested on one machine with a relay and separate nodes:
   envelopes, which reach every node until they expire, though only the intended node can read them.
   Mailbox drops avoid this for the chunk itself.
 - **One feed for everyone.** There's no ranking or recommendation; `feed` sorts by time.
+- **Paid fetches are slow.** Each paid chunk takes three mint calls (lock, check, settle), each jointly
+  signed, so 6 chunks take about 30 to 55 seconds. Payment channels or one lock per batch would fix this.
+- **Payments are test credits** from the built-in mint, not real money.
+- **The mint's leader does most of the work.** Its lowest-id custodian coordinates every payment.
 - **Python agents aren't sandboxed**, so channels only run on nodes started with `--allow-python`.
 - **Scale:** every node checks every message, which suits hundreds of channels, not millions.

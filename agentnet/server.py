@@ -164,6 +164,14 @@ def make_handler(node: Node):
     return H
 
 
+def _pay(node: Node, b: dict):
+    """{"pay": {"mint": name or agt:, "max_price": cents}} -> the mint's address and the limit, or None."""
+    p = b.get("pay")
+    if not p:
+        return None
+    return {"mint": node.index.resolve(str(p.get("mint", "mint")))["addr"], "max_price": int(p.get("max_price", 0))}
+
+
 def api(node: Node, method: str, path: str, q: dict, b: dict):
     if path == "status":
         return node.status()
@@ -223,9 +231,13 @@ def api(node: Node, method: str, path: str, q: dict, b: dict):
     if path == "chunk_has":
         return {h: node.chunks.has(h) for h in b["hashes"]}
     if path == "chunk_fetch":
-        return node.fetch_chunk(b["hash"], list(b["holders"]), b.get("prefer") or [])
+        return node.fetch_chunk(b["hash"], list(b["holders"]), b.get("prefer") or [], _pay(node, b))
     if path == "chunk_fetch_many":
-        return node.fetch_chunks(list(b["hashes"]), list(b["holders"]), int(b.get("parallel", 4)))
+        return node.fetch_chunks(list(b["hashes"]), list(b["holders"]), int(b.get("parallel", 4)), _pay(node, b))
+    if path == "chunk_market":
+        if method == "POST" and "base" in b:
+            return node.market.set_price(int(b["base"]), b.get("surge_every"))
+        return node.market.view()
     if path == "chunk_drop":
         return {"dropped": node.chunks.drop(b["hash"])}
     if path == "chunk_stats":

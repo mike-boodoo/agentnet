@@ -65,9 +65,7 @@ With a relay and two nodes (ann and ben) on one machine, through a real browser:
 
 ## Next
 
-- **Automatic pay-per-chunk.** Holders of data (like video holders) get paid for each chunk they serve,
-  with the hash-lock design the mint already uses: the holder locks the chunk's decryption key behind a
-  payment, and collecting the payment reveals the key. Busy content then pays more, attracting more
-  holders, so capacity grows with demand without anyone switching it on.
+- **Show earnings in the workbench.** Pay-per-chunk is built (see `examples/videos/README.md`); the
+  workbench doesn't show prices or earnings yet.
 - **Discovery by source, not just by binary,** so C or Rust services match across compiler versions.
 - **Channels that survive restarts**, and per-channel membership beyond "holds an agent with this code".

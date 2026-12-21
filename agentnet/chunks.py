@@ -133,65 +133,239 @@ def _aad(h: str, slot: str) -> bytes:
     return f"agentnet-chunk|{h}|{slot}".encode()
 
 
-def serve_request(node, msg: dict) -> None:
-    """Holder side of a chunk_get control request."""
-    h, slot, key = msg.get("hash"), str(msg.get("slot", "")), msg.get("key")
-    data = node.chunks.get(h) if isinstance(h, str) else None
-    if data is None:
-        return node.respond(msg, ok=False, error="not here")
-    if not isinstance(key, bytes) or len(key) != 32:
-        return node.respond(msg, ok=False, error="bad key")
-    nonce, ct = aead_seal(key, data, _aad(h, slot))
-    sealed = nonce + ct
+# ---------------------------------------------------------------------------------------------- paying
+# A holder can charge for chunks. The exchange uses the mint's hash locks, so neither side has to trust
+# the other with more than one chunk's price:
+#   1. The viewer asks for chunk H, naming a mint and the most it will pay.
+#   2. The holder quotes its price, encrypts the chunk under a fresh key K, delivers the ciphertext as
+#      usual, and answers with sha256(K) and the price. It keeps K.
+#   3. The viewer locks the price at the mint, payable to the holder, under sha256(K), and says so.
+#   4. The holder checks the lock is to itself for at least its price, then settles it by revealing K at
+#      the mint: getting paid and handing over the key are one step. It also sends K back directly.
+#   5. The viewer decrypts with K and checks the chunk hash. If the holder never answers, K is in the
+#      mint's lock once settled; if it's never settled, the viewer refunds after the lock expires.
+# A holder that sends junk still gets paid for that one chunk; the viewer sees the wrong hash and stops
+# using it. Prices rise with load (below), so busy holders earn more and viewers drift to quieter ones.
+
+LOCK_SECS = 600                      # how long a viewer's payment lock stays open before it can be refunded
+LOAD_WINDOW = 60.0                   # seconds of recent sales that count as load
+
+
+class Market:
+    """A holder's prices and sales. Price = base * (1 + chunks sold in the last minute // surge_every)."""
+
+    def __init__(self, node):
+        self.node, self.lock = node, threading.Lock()
+        cfg = _load_json(node._p("chunk_price.json")) or {}
+        self.base, self.surge_every = int(cfg.get("base", 0)), max(1, int(cfg.get("surge_every", 20)))
+        self.recent: collections.deque[float] = collections.deque()
+        self.pending: dict[str, dict] = {}
+        self.sales: list[dict] = _load_json(node._p("chunk_sales.json")) or []
+        from concurrent.futures import ThreadPoolExecutor
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chunk-settle")
+
+    def set_price(self, base: int, surge_every: int | None = None) -> dict:
+        if not isinstance(base, int) or base < 0:
+            raise ValueError("price is a whole number of cents, 0 or more")
+        with self.lock:
+            self.base = base
+            if surge_every:
+                self.surge_every = max(1, int(surge_every))
+            _save_json(self.node._p("chunk_price.json"), {"base": self.base, "surge_every": self.surge_every})
+        return self.view()
+
+    def _load(self) -> int:
+        t = time.time()
+        while self.recent and self.recent[0] < t - LOAD_WINDOW:
+            self.recent.popleft()
+        return len(self.recent)
+
+    def quote(self) -> int:
+        with self.lock:
+            return self.base * (1 + self._load() // self.surge_every) if self.base else 0
+
+    def offer(self, phash, key, h, price, viewer, mint):
+        with self.lock:
+            t = time.time()
+            for k in [k for k, v in self.pending.items() if v["at"] < t - LOCK_SECS]:
+                del self.pending[k]
+            self.pending[phash] = {"key": key, "hash": h, "price": price, "viewer": viewer, "mint": mint, "at": t}
+            self.recent.append(t)
+
+    def take(self, phash, viewer):
+        with self.lock:
+            p = self.pending.get(phash)
+            if p and p["viewer"] == viewer:
+                return self.pending.pop(phash)
+        return None
+
+    def record_sale(self, phash, p):
+        with self.lock:
+            self.sales.append({"phash": phash, "hash": p["hash"], "price": p["price"],
+                               "viewer": self.node._name(p["viewer"]), "at": int(time.time())})
+            self.sales = self.sales[-1000:]
+            _save_json(self.node._p("chunk_sales.json"), self.sales)
+
+    def view(self) -> dict:
+        with self.lock:
+            load = self._load()
+            price = self.base * (1 + load // self.surge_every) if self.base else 0
+            return {"base": self.base, "surge_every": self.surge_every, "load_last_minute": load, "price_now": price,
+                    "sold": len(self.sales), "earned": sum(x["price"] for x in self.sales),
+                    "recent_sales": self.sales[-10:][::-1]}
+
+
+def _load_json(path):
+    from .wire import load
+    return load(path)
+
+
+def _save_json(path, obj):
+    from .wire import save
+    save(path, obj)
+
+
+def _deliver(node, msg, sealed, slot, **fields):
     for url in list(msg.get("drops") or [])[:4]:
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             continue
         try:
             _http_bytes(f"{url.rstrip('/')}/net/drop/{slot}", sealed)
             node.stats["chunks_served"] += 1
-            return node.respond(msg, ok=True, drop=url)
+            return node.respond(msg, ok=True, drop=url, **fields)
         except (urllib.error.URLError, OSError, ValueError):
             continue
     node.stats["chunks_served_inline"] += 1
-    node.respond(msg, ok=True, inline=sealed)
+    node.respond(msg, ok=True, inline=sealed, **fields)
 
 
-def fetch(node, h: str, holders: list[str], prefer: list[str] = (), timeout_each: float = ASK_WAIT) -> dict:
+def serve_request(node, msg: dict) -> None:
+    """Holder side of a chunk_get control request."""
+    h, slot, key, pay = msg.get("hash"), str(msg.get("slot", "")), msg.get("key"), msg.get("pay")
+    data = node.chunks.get(h) if isinstance(h, str) else None
+    if data is None:
+        return node.respond(msg, ok=False, error="not here")
+    price = node.market.quote()
+    if price == 0:                                   # free: encrypt under the viewer's own one-time key
+        if not isinstance(key, bytes) or len(key) != 32:
+            return node.respond(msg, ok=False, error="bad key")
+        nonce, ct = aead_seal(key, data, _aad(h, slot))
+        return _deliver(node, msg, nonce + ct, slot)
+    if not isinstance(pay, dict):
+        return node.respond(msg, ok=False, error=f"this holder charges {price} cents per chunk", price=price)
+    try:
+        max_price, mint = int(pay.get("max_price", 0)), node.index.resolve(str(pay.get("mint")))
+    except (ProofError, ValueError, TypeError):
+        return node.respond(msg, ok=False, error="unknown mint")
+    from .apps import MINT_HASH
+    if mint["code"] != MINT_HASH:
+        return node.respond(msg, ok=False, error="that is not a mint")
+    if price > max_price:
+        return node.respond(msg, ok=False, error=f"price {price} is above your limit {max_price}", price=price)
+    k = secrets.token_bytes(32)
+    phash = hashlib.sha256(k).hexdigest()
+    node.market.offer(phash, k, h, price, msg["sender"], mint["addr"])
+    nonce, ct = aead_seal(k, data, _aad(h, slot))
+    _deliver(node, msg, nonce + ct, slot, phash=phash, price=price, mint=mint["addr"])
+
+
+def serve_paid(node, msg: dict) -> None:
+    """Holder side of chunk_paid: check the viewer's lock, settle it (revealing the key), send the key."""
+    p = node.market.take(str(msg.get("phash")), msg["sender"])
+    if not p:
+        return node.respond(msg, ok=False, error="no such offer")
+    phash = str(msg["phash"])
+    lock = node.call(p["mint"], {"op": "lock_status", "phash": phash})["reply"].get("lock")
+    if not lock or lock.get("to") != node.addr or lock.get("amount", 0) < p["price"] or lock.get("state") != "locked":
+        return node.respond(msg, ok=False, error="no matching lock at the mint")
+    r = node.call(p["mint"], {"op": "settle", "phash": phash, "preimage": p["key"].hex()})["reply"]
+    if "error" in r:
+        return node.respond(msg, ok=False, error=r["error"])
+    node.market.record_sale(phash, p)
+    node.stats["chunks_sold"] += 1
+    node.respond(msg, ok=True, key=p["key"])
+
+
+def _pay_and_open(node, holder, h, slot, r, sealed) -> tuple[bytes, int]:
+    """Viewer side of a paid delivery. Returns (plaintext, price paid)."""
+    from .node import now
+    phash, price, mint = str(r["phash"]), int(r["price"]), str(r["mint"])
+    lock = node.call(mint, {"op": "lock", "to": holder, "amount": price, "phash": phash,
+                            "expiry": now() + LOCK_SECS})["reply"]
+    if "error" in lock:
+        raise ValueError(f"mint refused the payment: {lock['error']}")
+    rec = {"phash": phash, "amount": price, "to": node._name(holder), "mint": mint, "memo": f"chunk {h[7:19]}…",
+           "status": "locked", "expiry": now() + LOCK_SECS, "ts": now(), "kind": "chunk"}
+    with node.lock:
+        node.payments.insert(0, rec)
+        node.payments[:] = node.payments[:2000]
+    a = node.request([holder], {"op": "chunk_paid", "phash": phash}, ASK_WAIT * 2, need=1).get(holder)
+    key = a.get("key") if a and a.get("ok") else None
+    if not (isinstance(key, bytes) and hashlib.sha256(key).hexdigest() == phash):
+        # The holder may have settled without telling us: the key is then in the mint's lock.
+        lk = node.call(mint, {"op": "lock_status", "phash": phash})["reply"].get("lock") or {}
+        key = bytes.fromhex(lk["preimage"]) if lk.get("state") == "settled" and lk.get("preimage") else None
+    if key is None:
+        rec["status"] = "waiting: holder did not settle; refund after expiry with `agentnet refund`"
+        _save_payments(node)
+        raise ValueError(rec["status"])
+    rec.update(status="paid", preimage=key.hex())
+    _save_payments(node)
+    return aead_open(key, sealed[:12], sealed[12:], _aad(h, slot)), price
+
+
+def _save_payments(node):
+    from .wire import save
+    with node.lock:
+        save(node._p("payments.json"), node.payments)
+
+
+def fetch(node, h: str, holders: list[str], prefer: list[str] = (), timeout_each: float = ASK_WAIT,
+          pay: dict | None = None) -> dict:
     """Fetcher side: ask holders one at a time until one delivers a chunk with the right hash.
 
     Holders in `prefer` are asked first, in that order (e.g. the one that delivered the previous chunk);
     the rest are shuffled to spread load. The result names the holder that delivered (`holder`) and the
-    ones that never answered (`silent`), so a caller fetching many chunks can skip those next time."""
+    ones that never answered (`silent`), so a caller fetching many chunks can skip those next time.
+    With `pay` ({"mint", "max_price"} in cents), holders that charge are paid through the mint; holders
+    asking more than max_price are skipped."""
     _hex_of(h)
     have = node.chunks.get(h)
     if have is not None:
-        return {"hash": h, "from": "local", "bytes": len(have), "silent": []}
+        return {"hash": h, "from": "local", "bytes": len(have), "silent": [], "paid": 0}
     holders = [a for a in dict.fromkeys(holders) if a != node.addr and node.index.head(a)]
     rest = [a for a in holders if a not in prefer]
     random.shuffle(rest)
     holders = [a for a in prefer if a in holders] + rest
-    errors, silent = [], []
+    errors, silent, junk = [], [], []
     for holder in holders:
         slot, key = secrets.token_hex(16), secrets.token_bytes(32)
-        r = node.request([holder], {"op": "chunk_get", "hash": h, "slot": slot, "key": key,
-                                    "drops": node.peers}, timeout_each, need=1).get(holder)
+        ask = {"op": "chunk_get", "hash": h, "slot": slot, "key": key, "drops": node.peers}
+        if pay:
+            ask["pay"] = {"mint": pay["mint"], "max_price": int(pay.get("max_price", 0))}
+        r = node.request([holder], ask, timeout_each, need=1).get(holder)
         if not r or not r.get("ok"):
             errors.append(f"{node._name(holder)}: {r.get('error') if r else 'no answer'}")
             if not r:
                 silent.append(holder)
             continue
+        paid = 0
         try:
             sealed = r["inline"] if "inline" in r else _http_bytes(f"{r['drop'].rstrip('/')}/net/drop/{slot}")
-            data = aead_open(key, sealed[:12], sealed[12:], _aad(h, slot))
-        except (urllib.error.URLError, OSError, ValueError, KeyError, ProofError) as e:
+            if "phash" in r:
+                data, paid = _pay_and_open(node, holder, h, slot, r, sealed)
+            else:
+                data = aead_open(key, sealed[:12], sealed[12:], _aad(h, slot))
+        except (urllib.error.URLError, OSError, ValueError, KeyError, ProofError, TimeoutError) as e:
             errors.append(f"{node._name(holder)}: delivery failed ({e})")
             continue
         if chunk_hash(data) != h:
-            errors.append(f"{node._name(holder)}: sent data with the wrong hash")
+            errors.append(f"{node._name(holder)}: sent data with the wrong hash" + (f" (paid {paid})" if paid else ""))
+            junk.append(holder)
             continue
         node.chunks.put(data)
         node.stats["chunks_fetched"] += 1
-        return {"hash": h, "from": node._name(holder), "holder": holder, "silent": silent,
+        return {"hash": h, "from": node._name(holder), "holder": holder, "silent": silent + junk, "paid": paid,
                 "via": "inline" if "inline" in r else r["drop"], "bytes": len(data)}
     raise ProofError(f"could not fetch {h[:20]}… from {len(holders)} holder(s)"
                      + (": " + "; ".join(errors) if errors else ""))
@@ -200,7 +374,7 @@ def fetch(node, h: str, holders: list[str], prefer: list[str] = (), timeout_each
 PARALLEL = 4                         # chunks fetched at once by fetch_many
 
 
-def fetch_many(node, hashes: list[str], holders: list[str], parallel: int = PARALLEL) -> dict:
+def fetch_many(node, hashes: list[str], holders: list[str], parallel: int = PARALLEL, pay: dict | None = None) -> dict:
     """Fetch several chunks at once, spread across holders.
 
     Up to `parallel` chunks are in flight together. Each is first asked of a different holder in turn
@@ -225,7 +399,7 @@ def fetch_many(node, hashes: list[str], holders: list[str], parallel: int = PARA
             first = pool[turn[0] % len(pool)] if pool else None
             turn[0] += 1
         try:
-            r = fetch(node, h, pool, prefer=[first] if first else [])
+            r = fetch(node, h, pool, prefer=[first] if first else [], pay=pay)
         except ProofError as e:
             with lock:
                 failed[h] = str(e)
@@ -246,6 +420,6 @@ def fetch_many(node, hashes: list[str], holders: list[str], parallel: int = PARA
         by_holder[r["from"]] = by_holder.get(r["from"], 0) + 1
     return {"fetched": len(results), "local": len(order) - len(missing), "by_holder": by_holder,
             "silent": [node._name(a) for a in silent], "seconds": round(time.time() - t0, 2),
-            "bytes": sum(r["bytes"] for r in results.values()),
-            "chunks": {h: {"from": r["from"], "via": "inline" if r["via"] == "inline" else "mailbox"}
+            "bytes": sum(r["bytes"] for r in results.values()), "paid": sum(r["paid"] for r in results.values()),
+            "chunks": {h: {"from": r["from"], "via": "inline" if r["via"] == "inline" else "mailbox", "paid": r["paid"]}
                        for h, r in results.items()}}

@@ -6,6 +6,8 @@
     python examples/videos/videos.py watch CHANNEL POST_ID --out x.mp4 # fetch, verify and save a video
     python examples/videos/videos.py like CHANNEL POST_ID
     python examples/videos/videos.py release CHANNEL POST_ID           # stop keeping a copy
+    python examples/videos/videos.py price 2                           # charge 2 cents per chunk I serve
+    python examples/videos/videos.py watch CHANNEL POST_ID --max-price 5   # pay holders up to 5 cents a chunk
 
 Uses the node in --home, $AGENTNET_HOME or ~/.agentnet, which must be running (`agentnet serve`).
 Nodes that hold channels must be started with --allow-python.
@@ -138,13 +140,18 @@ def cmd_watch(n, a):
         sys.exit("no such post")
     had = n.have(p["chunks"])
     if not all(had.values()):
-        r = n.api("chunk_fetch_many", {"hashes": p["chunks"], "holders": p["holders"], "parallel": a.parallel},
-                  timeout=600)
+        body = {"hashes": p["chunks"], "holders": p["holders"], "parallel": a.parallel}
+        if a.max_price:
+            body["pay"] = {"mint": a.mint, "max_price": a.max_price}
+        r = n.api("chunk_fetch_many", body, timeout=600)
         mb = r["bytes"] / 1e6
         print(f"  fetched {r['fetched']} chunks ({mb:.1f} MB) in {r['seconds']} s, {a.parallel} at a time"
               + (f", {r['local']} already here" if r["local"] else ""))
         for who, k in sorted(r["by_holder"].items(), key=lambda x: -x[1]):
-            print(f"    {k} from {who}")
+            spent = sum(c["paid"] for c in r["chunks"].values() if c["from"] == who)
+            print(f"    {k} from {who}" + (f", paid {spent / 100:.2f} CR" if spent else ""))
+        if r["paid"]:
+            print(f"  paid {r['paid'] / 100:.2f} CR in total through {a.mint}; each payment released the key to its chunk")
         if r["silent"]:
             print(f"    skipped (not answering): {', '.join(r['silent'])}")
     parts = {h: n.api("chunk_get", {"hash": h})["data"] for h in p["chunks"]}
@@ -165,6 +172,20 @@ def cmd_watch(n, a):
     elif n.addr not in p["holders"]:
         r = n.call(a.channel, {"op": "hold", "id": a.id})
         print(f"keeping a copy and listed as a holder ({r['holders']} now); `release` to stop")
+
+
+def cmd_price(n, a):
+    if a.cents is not None:
+        n.api("chunk_market", {"base": a.cents, "surge_every": a.surge_every})
+    m = n.api("chunk_market")
+    if not m["base"]:
+        print("you serve chunks for free. `videos.py price 2` charges 2 cents (0.02 CR) per chunk.")
+    else:
+        print(f"price {m['base'] / 100:.2f} CR per chunk, +{m['base'] / 100:.2f} for every {m['surge_every']} chunks sold "
+              f"in the last minute\nnow {m['price_now'] / 100:.2f} CR (load {m['load_last_minute']} in the last minute)")
+    print(f"sold {m['sold']} chunks, earned {m['earned'] / 100:.2f} CR")
+    for x in m["recent_sales"][:5]:
+        print(f"  {time.strftime('%H:%M:%S', time.localtime(x['at']))}  {x['price'] / 100:.2f} CR from {x['viewer']}")
 
 
 def cmd_release(n, a):
@@ -211,6 +232,9 @@ def _main():
     s.add_argument("id", type=int)
     s.add_argument("--out", default="video.out")
     s.add_argument("--parallel", type=int, default=4, help="chunks to fetch at once (default 4)")
+    s.add_argument("--max-price", type=int, default=0,
+                   help="pay holders that charge, up to this many cents per chunk (default: free holders only)")
+    s.add_argument("--mint", default="mint", help="mint to pay through (default: mint)")
     s.add_argument("--no-keep", dest="keep", action="store_false",
                    help="don't keep a copy or become a holder after watching")
     s.set_defaults(fn=cmd_watch)
@@ -218,6 +242,10 @@ def _main():
     s.add_argument("channel")
     s.add_argument("id", type=int)
     s.set_defaults(fn=cmd_like)
+    s = sub.add_parser("price", help="show or set what this node charges per chunk it serves")
+    s.add_argument("cents", type=int, nargs="?", help="base price per chunk in cents (0 = free)")
+    s.add_argument("--surge-every", type=int, help="add the base price again for every N chunks sold per minute")
+    s.set_defaults(fn=cmd_price)
     s = sub.add_parser("release", help="stop keeping a copy of a video")
     s.add_argument("channel")
     s.add_argument("id", type=int)
